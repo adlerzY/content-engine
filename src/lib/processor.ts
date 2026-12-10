@@ -6,15 +6,17 @@ import { sendReviewMessage } from "@/lib/telegram";
 import type { ArticleRow } from "@/lib/types";
 
 const SOURCE_KEY = "wowhead";
-const MAX_DRAFTS_PER_RUN = 2;
 
 type RunSummary = {
   status: "completed" | "skipped";
   scanned: number;
   inserted: number;
   drafted: number;
+  latestTitle?: string;
   reason?: string;
 };
+
+type CursorRow = { last_seen_guid: string };
 
 export async function runWowheadCycle(): Promise<RunSummary> {
   const sql = db();
@@ -28,7 +30,13 @@ export async function runWowheadCycle(): Promise<RunSummary> {
   `;
 
   if (lock.length === 0) {
-    return { status: "skipped", scanned: 0, inserted: 0, drafted: 0, reason: "A previous fetch cycle is still running." };
+    return {
+      status: "skipped",
+      scanned: 0,
+      inserted: 0,
+      drafted: 0,
+      reason: "A previous fetch cycle is still running."
+    };
   }
 
   const runRows = await sql`
@@ -40,59 +48,82 @@ export async function runWowheadCycle(): Promise<RunSummary> {
   let scanned = 0;
   let inserted = 0;
   let drafted = 0;
+  let latestTitle: string | undefined;
 
   try {
-    await sql`UPDATE articles SET status = 'processing_failed', error_message = 'Recovered stale processing job', updated_at = NOW() WHERE status = 'processing' AND updated_at < NOW() - INTERVAL '10 minutes'`;
+    await sql`
+      UPDATE articles
+      SET status = 'processing_failed',
+          error_message = 'Recovered stale processing job',
+          updated_at = NOW()
+      WHERE source_key = ${SOURCE_KEY}
+        AND status = 'processing'
+        AND updated_at < NOW() - INTERVAL '10 minutes'
+    `;
+
     const feedArticles = await fetchWowheadArticles(config.wowheadRssUrl);
     scanned = feedArticles.length;
 
-    const cursorRows = await sql`
-      SELECT last_seen_guid FROM source_cursors WHERE source_key = ${SOURCE_KEY} LIMIT 1
-    ` as Array<{ last_seen_guid: string }>;
-
-    let unseenArticles = feedArticles.slice(0, 1);
-    if (cursorRows[0]) {
-      const cursorIndex = feedArticles.findIndex((article) => article.guid === cursorRows[0].last_seen_guid);
-      unseenArticles = cursorIndex >= 0 ? feedArticles.slice(0, cursorIndex) : feedArticles.slice(0, 1);
-    }
-
-    for (const article of unseenArticles) {
-      const result = await sql`
-        INSERT INTO articles (
-          id, source_key, guid, link, source_title, source_excerpt,
-          image_url, published_at, status
-        ) VALUES (
-          ${article.id}, ${SOURCE_KEY}, ${article.guid}, ${article.link},
-          ${article.title}, ${article.excerpt}, ${article.imageUrl},
-          ${article.publishedAt?.toISOString() ?? null}, 'discovered'
-        )
-        ON CONFLICT (id) DO NOTHING
-        RETURNING id
-      `;
-      if (result.length > 0) inserted += 1;
-    }
-
-    if (feedArticles[0]) {
+    if (feedArticles.length === 0) {
+      const reason = "Wowhead returned no valid news articles.";
       await sql`
-        INSERT INTO source_cursors (source_key, last_seen_guid, updated_at)
-        VALUES (${SOURCE_KEY}, ${feedArticles[0].guid}, NOW())
-        ON CONFLICT (source_key) DO UPDATE
-          SET last_seen_guid = EXCLUDED.last_seen_guid, updated_at = NOW()
+        UPDATE automation_runs
+        SET status = 'completed', scanned_count = 0, inserted_count = 0,
+            drafted_count = 0, error_message = ${reason}, finished_at = NOW()
+        WHERE id = ${runId}
       `;
+      return { status: "completed", scanned: 0, inserted: 0, drafted: 0, reason };
     }
 
-    const pending = await sql`
+
+    const latest = feedArticles[0];
+    latestTitle = latest.title;
+
+    const insertResult = await sql`
+      INSERT INTO articles (
+        id, source_key, guid, link, source_title, source_excerpt,
+        image_url, published_at, status
+      ) VALUES (
+        ${latest.id}, ${SOURCE_KEY}, ${latest.guid}, ${latest.link},
+        ${latest.title}, ${latest.excerpt}, ${latest.imageUrl},
+        ${latest.publishedAt?.toISOString() ?? null}, 'discovered'
+      )
+      ON CONFLICT (id) DO NOTHING
+      RETURNING id
+    `;
+    if (insertResult.length > 0) inserted = 1;
+
+
+    await sql`
+      INSERT INTO source_cursors (source_key, last_seen_guid, updated_at)
+      VALUES (${SOURCE_KEY}, ${latest.guid}, NOW())
+      ON CONFLICT (source_key) DO UPDATE
+        SET last_seen_guid = EXCLUDED.last_seen_guid, updated_at = NOW()
+    `;
+
+    await sql`
+      UPDATE articles
+      SET status = 'superseded',
+          error_message = 'Skipped because a newer Wowhead article was selected',
+          updated_at = NOW()
+      WHERE source_key = ${SOURCE_KEY}
+        AND id <> ${latest.id}
+        AND status IN ('discovered', 'processing_failed')
+    `;
+
+    const pendingRows = await sql`
       SELECT id, source_key, link, source_title, source_excerpt, image_url,
              draft_title, draft_body, ai_mode, status, review_chat_id, review_message_id
       FROM articles
-      WHERE source_key = ${SOURCE_KEY}
+      WHERE id = ${latest.id}
+        AND source_key = ${SOURCE_KEY}
         AND status IN ('discovered', 'processing_failed')
         AND attempt_count < 4
-      ORDER BY published_at DESC NULLS LAST, created_at DESC
-      LIMIT ${MAX_DRAFTS_PER_RUN}
+      LIMIT 1
     ` as ArticleRow[];
 
-    for (const article of pending) {
+    const article = pendingRows[0];
+    if (article) {
       const claimed = await sql`
         UPDATE articles
         SET status = 'processing', attempt_count = attempt_count + 1,
@@ -101,54 +132,59 @@ export async function runWowheadCycle(): Promise<RunSummary> {
           AND status IN ('discovered', 'processing_failed')
         RETURNING id
       `;
-      if (claimed.length === 0) continue;
 
-      try {
-        const draft = await createPersianDraft({
-          title: article.source_title,
-          excerpt: article.source_excerpt || "",
-          link: article.link
-        });
+      if (claimed.length > 0) {
+        try {
+          const draft = await createPersianDraft({
+            title: article.source_title,
+            excerpt: article.source_excerpt || "",
+            link: article.link
+          });
 
-        await sql`
-          UPDATE articles
-          SET status = 'review_sending', draft_title = ${draft.title},
-              draft_body = ${draft.body}, ai_mode = ${draft.mode}, updated_at = NOW()
-          WHERE id = ${article.id}
-        `;
+          await sql`
+            UPDATE articles
+            SET status = 'review_sending', draft_title = ${draft.title},
+                draft_body = ${draft.body}, ai_mode = ${draft.mode}, updated_at = NOW()
+            WHERE id = ${article.id}
+          `;
 
-        const preview = await sendReviewMessage(article.id, {
-          title: draft.title,
-          body: draft.body,
-          link: article.link,
-          aiMode: draft.mode
-        });
+          const preview = await sendReviewMessage(article.id, {
+            title: draft.title,
+            body: draft.body,
+            link: article.link,
+            aiMode: draft.mode
+          });
 
-        await sql`
-          UPDATE articles
-          SET status = 'pending_review', review_chat_id = ${String(preview.chat.id)},
-              review_message_id = ${preview.message_id}, updated_at = NOW()
-          WHERE id = ${article.id}
-        `;
-        drafted += 1;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown processing error";
-        await sql`
-          UPDATE articles
-          SET status = 'processing_failed', error_message = ${message}, updated_at = NOW()
-          WHERE id = ${article.id}
-        `;
+          await sql`
+            UPDATE articles
+            SET status = 'pending_review', review_chat_id = ${String(preview.chat.id)},
+                review_message_id = ${preview.message_id}, updated_at = NOW()
+            WHERE id = ${article.id}
+          `;
+          drafted = 1;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unknown processing error";
+          await sql`
+            UPDATE articles
+            SET status = 'processing_failed', error_message = ${message}, updated_at = NOW()
+            WHERE id = ${article.id}
+          `;
+        }
       }
     }
+
+    const reason = drafted === 0
+      ? "Latest article was already handled, is awaiting review, or could not be drafted in this attempt."
+      : undefined;
 
     await sql`
       UPDATE automation_runs
       SET status = 'completed', scanned_count = ${scanned}, inserted_count = ${inserted},
-          drafted_count = ${drafted}, finished_at = NOW()
+          drafted_count = ${drafted}, error_message = ${reason ?? null}, finished_at = NOW()
       WHERE id = ${runId}
     `;
 
-    return { status: "completed", scanned, inserted, drafted };
+    return { status: "completed", scanned, inserted, drafted, latestTitle, reason };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown feed error";
     await sql`
