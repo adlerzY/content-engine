@@ -1,0 +1,27 @@
+{
+  "name": "personal-content-engine",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "telegram:set-webhook": "node scripts/set-telegram-webhook.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "cheerio": "^1.1.2",
+    "next": "16.5.1",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "rss-parser": "^3.13.0",
+    "dotenv": "^16.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.3"
+  }
+}
