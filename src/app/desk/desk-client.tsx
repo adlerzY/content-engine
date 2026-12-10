@@ -59,7 +59,7 @@ type LatestRun = {
   finished_at: string | null;
 } | null;
 type Tab = "pending" | "published" | "archive" | "all";
-type Action = "save" | "regenerate" | "publish" | "reject";
+type Action = "save" | "regenerate" | "publish" | "reject" | "restore";
 type View = "list" | "detail";
 
 /* ───────────── Constants & helpers ───────────── */
@@ -67,7 +67,7 @@ type View = "list" | "detail";
 const BG = "#0d0e11";
 const NARROW_QUERY = "(max-width: 859px)";
 const EMPTY_STATS: Stats = { pending: 0, published: 0, rejected: 0, attention: 0 };
-const PENDING_GROUP = ["pending_review", "processing_failed", "review_sending", "processing"];
+const PENDING_GROUP = ["discovered", "pending_review", "processing_failed", "review_sending", "processing"];
 const ARCHIVE_GROUP = ["rejected", "superseded"];
 const RUN_DOT: Record<string, string> = { completed: "published", failed: "processing_failed", running: "processing" };
 
@@ -92,6 +92,7 @@ function formatDate(value: string | null | undefined): string {
 
 function statusLabel(status: string): string {
   const labels: Record<string, string> = {
+    discovered: "در صف پردازش",
     pending_review: "در انتظار بررسی",
     published: "منتشر شده",
     rejected: "رد شده",
@@ -176,7 +177,7 @@ export function DeskClient() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<View>("list");
   const [isNarrow, setIsNarrow] = useState(false);
-  const [confirming, setConfirming] = useState<"publish" | "reject" | null>(null);
+  const [confirming, setConfirming] = useState<"publish" | "reject" | "restore" | null>(null);
   const [search, setSearch] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
   const [draftBody, setDraftBody] = useState("");
@@ -341,7 +342,7 @@ export function DeskClient() {
   }, [confirming]);
 
   /* Actions */
-  const applyResult = (article: Article, action: Action) => {
+  const applyResult = (article: Article, action: Action, previousStatus?: string) => {
     const finishing = action === "publish" || action === "reject";
     const next = finishing
       ? articles.find((item) => item.id !== article.id && item.status === "pending_review")
@@ -355,6 +356,15 @@ export function DeskClient() {
     } else if (action === "reject") {
       setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), rejected: current.rejected + 1 }));
       setNotice("خبر به بایگانی منتقل شد.");
+    } else if (action === "restore") {
+      setStats((current) => ({
+        ...current,
+        pending: current.pending + 1,
+        rejected: previousStatus === "rejected" ? Math.max(0, current.rejected - 1) : current.rejected,
+        published: previousStatus === "published" ? Math.max(0, current.published - 1) : current.published
+      }));
+      setTab("pending");
+      setNotice("خبر به صف بررسی برگشت؛ انتشار خودکار انجام نمی‌شود.");
     } else if (action === "regenerate") {
       setNotice("پیش‌نویس تازه آماده شد.");
     } else {
@@ -391,7 +401,7 @@ export function DeskClient() {
       });
       const result = await response.json() as { ok?: boolean; error?: string; article?: Article };
       if (!response.ok || !result.ok || !result.article) throw new Error(result.error || "عملیات انجام نشد.");
-      applyResult(result.article, action);
+      applyResult(result.article, action, selectedArticle.status);
       haptic("success");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "عملیات انجام نشد.");
@@ -403,7 +413,7 @@ export function DeskClient() {
 
   const requestAction = (action: Action) => {
     if (!selectedArticle || !initData || busy) return;
-    if (action === "publish" || action === "reject") {
+    if (action === "publish" || action === "reject" || action === "restore") {
       haptic("tap");
       setConfirming(action);
       return;
@@ -416,6 +426,7 @@ export function DeskClient() {
   const savedBody = selectedArticle?.draft_body || selectedArticle?.source_excerpt || "";
   const dirty = draftTitle !== savedTitle || draftBody !== savedBody;
   const editable = selectedArticle?.status === "pending_review";
+  const canRestore = selectedArticle?.status === "rejected" || selectedArticle?.status === "published";
   const tabCounts: Record<Tab, number | null> = {
     pending: stats.pending,
     published: stats.published,
@@ -647,14 +658,26 @@ export function DeskClient() {
                   رد خبر
                 </button>
               </footer>
+            ) : canRestore ? (
+              <footer className="desk-bar">
+                <button
+                  type="button"
+                  className="desk-btn desk-btn-primary"
+                  onClick={() => requestAction("restore")}
+                  disabled={busy !== null}
+                  aria-busy={busy === "restore"}
+                >
+                  {busy === "restore" && <span className="desk-spin" />}
+                  {selectedArticle.status === "rejected" ? "بازگردانی به صف بررسی" : "بررسی و انتشار مجدد"}
+                </button>
+                <span className="desk-bar-note">
+                  {selectedArticle.status === "published" ? `منتشرشده در ${formatDate(selectedArticle.published_at_actual)}` : "این خبر رد شده اما حذف نشده است."}
+                </span>
+              </footer>
             ) : (
               <footer className="desk-bar desk-bar-note">
                 {selectedArticle.status === "published" && <Icon name="check" size={15} />}
-                <span>
-                  {selectedArticle.status === "published"
-                    ? `منتشرشده در ${formatDate(selectedArticle.published_at_actual)}`
-                    : statusLabel(selectedArticle.status)}
-                </span>
+                <span>{statusLabel(selectedArticle.status)}</span>
               </footer>
             )}
           </>
@@ -677,21 +700,31 @@ export function DeskClient() {
           <div className="desk-sheet" role="dialog" aria-modal="true" aria-labelledby="desk-sheet-title">
             <span className="desk-grab" />
             <h3 id="desk-sheet-title">
-              {confirming === "publish" ? "این نسخه در کانال منتشر شود؟" : "این خبر از صف بررسی خارج شود؟"}
+              {confirming === "publish"
+                ? "این نسخه در کانال منتشر شود؟"
+                : confirming === "reject"
+                  ? "این خبر از صف بررسی خارج شود؟"
+                  : "این خبر دوباره وارد صف بررسی شود؟"}
             </h3>
             <p className="desk-sheet-quote" dir="auto">{draftTitle || selectedArticle.source_title}</p>
             <p className="desk-sheet-note">
               {confirming === "publish"
-                ? "پس از انتشار، پست در کانال از این پنل قابل بازگشت نیست."
-                : "خبر به بایگانی منتقل می‌شود."}
+                ? "پس از انتشار، پست قبلی در کانال باقی می‌ماند."
+                : confirming === "reject"
+                  ? "خبر حذف نمی‌شود و در بایگانی باقی می‌ماند؛ هر زمان بتوانی آن را بازگردانی."
+                  : "خبر فقط به صف بررسی برمی‌گردد و خودکار منتشر نمی‌شود. پس از بازبینی می‌توانی آن را منتشر کنی."}
             </p>
             <div className="desk-sheet-actions">
               <button
                 type="button"
-                className={`desk-btn ${confirming === "publish" ? "desk-btn-primary" : "desk-btn-danger"}`}
+                className={`desk-btn ${confirming === "publish" || confirming === "restore" ? "desk-btn-primary" : "desk-btn-danger"}`}
                 onClick={() => void runAction(confirming)}
               >
-                {confirming === "publish" ? "انتشار در کانال" : "رد خبر"}
+                {confirming === "publish"
+                  ? "انتشار در کانال"
+                  : confirming === "reject"
+                    ? "رد خبر"
+                    : "بازگردانی به صف بررسی"}
               </button>
               <button type="button" className="desk-btn desk-btn-ghost" onClick={() => setConfirming(null)}>انصراف</button>
             </div>

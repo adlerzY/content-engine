@@ -17,6 +17,6 @@ export const config = {
   get telegramWebhookSecret() { return required("TELEGRAM_WEBHOOK_SECRET"); },
   get cronSecret() { return required("CRON_SECRET"); },
   get geminiApiKey() { return process.env.GEMINI_API_KEY?.trim() || ""; },
-  get geminiModel() { return process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash"; },
+  get geminiModel() { return process.env.GEMINI_MODEL?.trim() || "gemini-3.1-flash-lite"; },
   get wowheadRssUrl() { return process.env.WOWHEAD_RSS_URL?.trim() || "https://www.wowhead.com/news/rss/all"; }
 };

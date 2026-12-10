@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { runWowheadCycle } from "@/lib/processor";
+import { ingestWowheadFeed } from "@/lib/processor";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -19,11 +19,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await runWowheadCycle();
-    return Response.json({ ok: true, ...result });
+    const result = await ingestWowheadFeed();
+    return Response.json({ ok: true, ...result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
-    console.error("Wowhead fetch cycle failed:", message);
-    return Response.json({ ok: false, error: message }, { status: 500 });
+    const message = error instanceof Error ? error.message : "Unknown ingestion error";
+    console.error("Wowhead ingestion failed:", message);
+    return Response.json({ ok: false, error: message }, { status: 500, headers: { "Cache-Control": "no-store" } });
   }
 }

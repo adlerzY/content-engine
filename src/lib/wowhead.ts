@@ -72,7 +72,6 @@ function normalizeArticleLink(value: unknown): string | null {
       return null;
     }
 
-    // Legacy RSS form, commonly emitted with the equals sign URL-encoded.
     const legacy = decodedPath.match(/^\/news=(\d+)(?:\/([^?#]+))?\/?$/i);
     if (legacy) {
       const articleId = legacy[1];
@@ -87,7 +86,6 @@ function normalizeArticleLink(value: unknown): string | null {
       if (!articleId) return null;
       url.pathname = `/news/${slug ? `${slug}-` : ""}${articleId}`;
     } else {
-      // Canonical Wowhead news URLs end in a numeric article ID.
       const canonical = decodedPath.match(/^\/news\/([^/]+)-(\d+)\/?$/i);
       if (!canonical) return null;
       url.pathname = `/news/${canonical[1]}-${canonical[2]}`;
@@ -274,8 +272,6 @@ async function downloadFeed(feedUrl: string): Promise<string> {
 }
 
 export async function fetchWowheadArticles(feedUrl: string): Promise<FeedArticle[]> {
-  // Use only Wowhead-owned feeds. The legacy URL is an official redirect, not
-  // a third-party source, and is retained as a fallback for temporary feed issues.
   const candidates = [feedUrl, "https://www.wowhead.com/news&rss"]
     .filter((url, index, list) => list.indexOf(url) === index);
 
@@ -318,14 +314,20 @@ export async function fetchWowheadArticles(feedUrl: string): Promise<FeedArticle
         }];
       });
 
+      if (rawItems.length === 0) {
+        // A valid but empty feed is not a parsing failure. The processor can
+        // still drain stories already stored in the database queue.
+        return [];
+      }
+
       if (articles.length === 0) {
         const sampleLinks = rawItems.slice(0, 3).map((item) => asString(item.link) || "<missing link>");
         lastError = `RSS contained ${rawItems.length} items but none matched the Wowhead news URL rules. Sample links: ${sampleLinks.join(" | ")}`;
         continue;
       }
 
-      // Sort newest-first by publication timestamp. Stable order is retained
-      // for records that do not contain a usable date.
+      // Return every valid item supplied by RSS; the database queue performs
+      // its own retention policy after all unseen articles have been inserted.
       return articles.sort((a, b) => {
         if (a.publishedAt && b.publishedAt) {
           return b.publishedAt.getTime() - a.publishedAt.getTime();
@@ -333,7 +335,7 @@ export async function fetchWowheadArticles(feedUrl: string): Promise<FeedArticle
         if (a.publishedAt) return -1;
         if (b.publishedAt) return 1;
         return 0;
-      }).slice(0, 30);
+      });
     } catch (error) {
       lastError = error instanceof Error ? error.message : "Unknown RSS error";
     }

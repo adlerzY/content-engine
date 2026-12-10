@@ -1,6 +1,6 @@
 import { config } from "@/lib/config";
 
- type TelegramResult<T> = { ok: true; result: T } | { ok: false; description?: string; error_code?: number };
+type TelegramResult<T> = { ok: true; result: T } | { ok: false; description?: string; error_code?: number };
 
 export async function telegramRequest<T>(method: string, payload: Record<string, unknown>): Promise<T> {
   const token = config.telegramBotToken;
@@ -68,20 +68,60 @@ export async function editReviewMessage(chatId: string, messageId: number, artic
   body: string;
   link: string;
   aiMode: string;
-}, withButtons = true) {
+}) {
   return telegramRequest<boolean | { message_id: number }>("editMessageText", {
     chat_id: chatId,
     message_id: messageId,
     text: renderReviewText(input),
     parse_mode: "HTML",
     link_preview_options: { is_disabled: false },
-    reply_markup: withButtons ? {
+    reply_markup: {
       inline_keyboard: [[
         { text: "✅ تأیید و انتشار", callback_data: `approve:${articleId}` },
         { text: "🗑 رد خبر", callback_data: `reject:${articleId}` }
       ]]
-    } : { inline_keyboard: [] }
+    }
   });
+}
+
+/**
+ * Keep a recovery action on reviewed Telegram messages. Rejected stories remain
+ * recoverable, and previously published stories can be queued for a deliberate
+ * second review/publication instead of being silently discarded.
+ */
+export async function editArticleStatusMessage(
+  chatId: string,
+  messageId: number,
+  articleId: string,
+  status: "rejected" | "published",
+  title: string
+) {
+  const rejected = status === "rejected";
+  const heading = rejected ? "🗑 <b>خبر رد شد و در بایگانی باقی ماند</b>" : "✅ <b>خبر منتشر شد</b>";
+  const actionLabel = rejected ? "↩️ بازگردانی به صف بررسی" : "🔁 بررسی و انتشار مجدد";
+
+  const payload = {
+    chat_id: chatId,
+    text: `${heading}\n\n${escapeHtml(title)}`,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [[
+        { text: actionLabel, callback_data: `restore:${articleId}` }
+      ]]
+    }
+  };
+
+  try {
+    await telegramRequest<boolean | { message_id: number }>("editMessageText", {
+      ...payload,
+      message_id: messageId
+    });
+    return { chat: { id: Number(chatId) }, message_id: messageId };
+  } catch {
+    // If the original review message was deleted or cannot be edited, keep a
+    // usable restore control in a new private message instead of losing access.
+    return telegramRequest<{ message_id: number; chat: { id: number } }>("sendMessage", payload);
+  }
 }
 
 export async function sendChannelPost(input: { title: string; body: string; link: string }) {
