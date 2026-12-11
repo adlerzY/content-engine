@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
-import { createPersianDraft } from "@/lib/ai";
+import { createPersianDraft, isAiConfigured } from "@/lib/ai";
 import {
   editArticleStatusMessage,
   editReviewMessage,
@@ -326,8 +326,8 @@ export async function POST(request: Request) {
     }
 
     if (action === "regenerate") {
-      if (!config.geminiApiKey) {
-        return Response.json({ ok: false, error: "کلید Gemini در محیط سرور تنظیم نشده است." }, { status: 503 });
+      if (!(await isAiConfigured())) {
+        return Response.json({ ok: false, error: "هیچ پروفایل AI فعال و قابل استفاده‌ای تنظیم نشده است." }, { status: 503 });
       }
       const article = await getArticle(id);
       if (!article || article.status !== "pending_review") {

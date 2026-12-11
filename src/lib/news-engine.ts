@@ -60,7 +60,7 @@ const MAX_REDIRECTS = 3;
 const SOURCE_BATCH_SIZE = 1;
 const LEGACY_QUEUE_KEY = "wowhead";
 
-async function requestPinnedFeed(url: URL, addresses: PublicFeedAddress[]): Promise<{
+async function requestPinnedFeed(url: URL, addresses: PublicFeedAddress[], timeoutMs: number): Promise<{
   status: number;
   location: string | null;
   body: string;
@@ -85,7 +85,7 @@ async function requestPinnedFeed(url: URL, addresses: PublicFeedAddress[]): Prom
       method: "GET",
       servername: url.hostname,
       lookup: pinnedLookup,
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "user-agent": "ContentEngine/1.0 (+RSS news reader)",
         accept: "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8"
@@ -124,7 +124,7 @@ async function requestPinnedFeed(url: URL, addresses: PublicFeedAddress[]): Prom
       response.on("error", reject);
     });
 
-    request.setTimeout(12_000, () => request.destroy(new Error("Feed request timed out.")));
+    request.setTimeout(timeoutMs, () => request.destroy(new Error("Feed request timed out.")));
     request.on("error", reject);
     request.end();
   });
@@ -132,10 +132,13 @@ async function requestPinnedFeed(url: URL, addresses: PublicFeedAddress[]): Prom
 
 async function downloadFeed(rawUrl: string): Promise<string> {
   let currentUrl = rawUrl;
+  const deadline = Date.now() + 12_000;
 
   for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 500) throw new Error("مهلت دریافت فید به پایان رسید.");
     const validated = await resolveSafeFeedUrl(currentUrl);
-    const response = await requestPinnedFeed(validated.url, validated.addresses);
+    const response = await requestPinnedFeed(validated.url, validated.addresses, Math.min(7_500, remaining));
 
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       if (!response.location || redirectCount === MAX_REDIRECTS) {
@@ -485,6 +488,7 @@ export async function runNewsMaintenance(): Promise<{
   rebasedDedupRows: number;
   recoveredRuns: number;
   deletedRuns: number;
+  deletedAiUsageEvents: number;
 }> {
   const sql = db();
   const settings = await sql`
@@ -566,13 +570,24 @@ export async function runNewsMaintenance(): Promise<{
     )
     RETURNING id
   `;
+  const usageRows = await sql`
+    DELETE FROM ai_usage_events
+    WHERE id IN (
+      SELECT id FROM ai_usage_events
+      WHERE created_at < NOW() - make_interval(days => ${logRetentionDays})
+      ORDER BY created_at ASC
+      LIMIT 500
+    )
+    RETURNING id
+  `;
 
   return {
     deletedArticles: articleRows.length,
     deletedDedupRows: dedupRows.length,
     rebasedDedupRows: rebasedDedupRows.length,
     recoveredRuns: recoveredRunRows.length,
-    deletedRuns: runRows.length
+    deletedRuns: runRows.length,
+    deletedAiUsageEvents: usageRows.length
   };
 }
 
@@ -582,17 +597,15 @@ export async function runNewsTick(): Promise<{
   processed: boolean;
   processingFailed: boolean;
   queueHasMore: boolean;
-  maintenance: { deletedArticles: number; deletedDedupRows: number; rebasedDedupRows: number; recoveredRuns: number; deletedRuns: number } | null;
+  maintenance: { deletedArticles: number; deletedDedupRows: number; rebasedDedupRows: number; recoveredRuns: number; deletedRuns: number; deletedAiUsageEvents: number } | null;
   reason?: string;
 }> {
-  const locked = await acquireLock("news-scheduler-tick", 90);
+  const locked = await acquireLock("news-scheduler-tick", 25);
   if (!locked) {
     return { status: "skipped", sources: [], processed: false, processingFailed: false, queueHasMore: false, maintenance: null, reason: "A scheduler tick is already running." };
   }
 
   try {
-    // Older versions used "superseded" for valid stories that had not yet
-    // reached review. They are actionable, not terminal, so recover them.
     await db()`
       UPDATE articles
       SET status = 'discovered', attempt_count = 0,
@@ -600,29 +613,52 @@ export async function runNewsTick(): Promise<{
       WHERE source_key = ${LEGACY_QUEUE_KEY} AND status = 'superseded'
     `;
 
+    // Reserve one tick every ten minutes for maintenance. Running it as its
+    // own bounded operation prevents maintenance from starving when a source
+    // is polled every minute and avoids combining DB cleanup with AI or feeds.
+    const maintenanceLocked = await acquireLock("news-maintenance", 600);
+    if (maintenanceLocked) {
+      try {
+        const maintenance = await runNewsMaintenance();
+        return { status: "completed", sources: [], processed: false, processingFailed: false, queueHasMore: await hasDueQueueItem(), maintenance };
+      } catch (error) {
+        await releaseLock("news-maintenance");
+        throw error;
+      }
+    }
+
+    // Keep each invocation to one external operation. The queue is drained
+    // first; source ingestion is handled on a later tick. This keeps the HTTP
+    // request comfortably below cron-job.org's connection timeout.
+    if (await hasDueQueueItem()) {
+      const processed = await processNextNewsArticle();
+      return {
+        status: "completed", sources: [], processed: processed.processed,
+        processingFailed: processed.failed, queueHasMore: processed.hasMore,
+        maintenance: null
+      };
+    }
+
     const dueSources = await db()`
       SELECT id, name, kind, feed_url, enabled, poll_interval_minutes,
              include_keywords, exclude_keywords, retention_days
       FROM news_sources
       WHERE enabled = TRUE AND archived_at IS NULL AND next_fetch_at <= NOW()
       ORDER BY next_fetch_at ASC, created_at ASC
-      LIMIT ${SOURCE_BATCH_SIZE}
+      LIMIT 1
     ` as unknown as NewsSource[];
 
-    const sources: IngestResult[] = [];
-    for (const source of dueSources) sources.push(await ingestSource(source));
-
-    // Run cleanup on every tick; unresolved items are intentionally excluded.
-    const maintenance = await runNewsMaintenance();
-    const processed = await processNextNewsArticle();
+    if (dueSources[0]) {
+      const sourceResult = await ingestSource(dueSources[0]);
+      return {
+        status: "completed", sources: [sourceResult], processed: false,
+        processingFailed: false, queueHasMore: await hasDueQueueItem(), maintenance: null
+      };
+    }
 
     return {
-      status: "completed",
-      sources,
-      processed: processed.processed,
-      processingFailed: processed.failed,
-      queueHasMore: processed.hasMore,
-      maintenance
+      status: "completed", sources: [], processed: false,
+      processingFailed: false, queueHasMore: false, maintenance: null
     };
   } finally {
     await releaseLock("news-scheduler-tick");
@@ -655,7 +691,7 @@ async function sendSourceReviewMessage(articleId: string, sourceName: string, in
         { text: "🗑 رد خبر", callback_data: `reject:${articleId}` }
       ]]
     }
-  });
+  }, 7_000);
 }
 
 async function hasDueQueueItem(): Promise<boolean> {
@@ -675,7 +711,7 @@ async function hasDueQueueItem(): Promise<boolean> {
 }
 
 export async function processNextNewsArticle(): Promise<{ processed: boolean; hasMore: boolean; failed: boolean; title?: string }> {
-  const locked = await acquireLock("news-queue-worker", 50);
+  const locked = await acquireLock("news-queue-worker", 22);
   if (!locked) return { processed: false, hasMore: false, failed: false };
 
   let article: QueueArticle | undefined;

@@ -458,6 +458,7 @@ export function DeskClient() {
           <div>
             <p className="desk-kicker">Content Engine</p>
             <a className="desk-kicker" href="/desk/sources">مدیریت منابع خبری</a>
+            <a className="desk-kicker" href="/desk/models">مدیریت مدل‌های AI</a>
             <h1>اتاق خبر</h1>
             <p className="desk-meta">
               {latestRun && <i className="desk-dot" data-status={RUN_DOT[latestRun.status] || "processing"} />}

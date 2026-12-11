@@ -252,7 +252,7 @@ async function downloadFeed(feedUrl: string): Promise<string> {
     },
     redirect: "follow",
     cache: "no-store",
-    signal: AbortSignal.timeout(20_000)
+    signal: AbortSignal.timeout(6_000)
   });
 
   if (!response.ok) throw new Error(`Wowhead RSS returned HTTP ${response.status}.`);

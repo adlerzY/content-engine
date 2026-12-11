@@ -2,14 +2,14 @@ import { config } from "@/lib/config";
 
 type TelegramResult<T> = { ok: true; result: T } | { ok: false; description?: string; error_code?: number };
 
-export async function telegramRequest<T>(method: string, payload: Record<string, unknown>): Promise<T> {
+export async function telegramRequest<T>(method: string, payload: Record<string, unknown>, timeoutMs = 20_000): Promise<T> {
   const token = config.telegramBotToken;
   const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
     cache: "no-store",
-    signal: AbortSignal.timeout(20_000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
 
   const result = await response.json().catch(() => null) as TelegramResult<T> | null;
