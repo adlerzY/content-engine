@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CSSProperties, FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
+import { Icon } from "@/components/icons";
+import { Badge, Card, Empty, Field, Gate, Modal, Shell, Skeleton, Switch, Toast, useConfirm } from "@/components/ui";
+import type { Tone } from "@/components/ui";
+import { dateTime, fa } from "@/lib/format";
+import { useTelegram } from "@/lib/use-telegram";
 
 type Role = "owner" | "administrator" | "editor" | "approver" | "operator" | "viewer";
 type AdminRow = { telegram_user_id: string; display_name: string; role: Role; enabled: boolean };
@@ -38,42 +43,24 @@ const emptyDest: DestForm = { id: "", name: "", chatId: "", enabled: true, isDef
 const emptyRule: RuleForm = { id: "", name: "", mode: "review", enabled: true, allSources: false, sourceIds: [], destinationIds: [] };
 const emptyAdmin: AdminForm = { userId: "", name: "", role: "approver", enabled: true };
 
-const fmt = new Intl.NumberFormat("fa-IR");
-const dateFmt = new Intl.DateTimeFormat("fa-IR", { dateStyle: "medium", timeStyle: "short" });
-const n = (value: number | null | undefined) => fmt.format(Number(value || 0));
-const when = (value: string | null) => {
-  if (!value) return "ثبت نشده";
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? "نامشخص" : dateFmt.format(parsed);
-};
-
-const shell: CSSProperties = { minHeight: "100vh", background: "#0d0e11", color: "#f1f2f4", padding: "34px 26px 56px", fontFamily: "var(--font-vazirmatn), sans-serif", boxSizing: "border-box" };
-const wrap: CSSProperties = { maxWidth: 1180, margin: "0 auto" };
-const panel: CSSProperties = { background: "#17191f", border: "1px solid #2b2e37", borderRadius: 10, padding: 20, minWidth: 0 };
-const input: CSSProperties = { width: "100%", minWidth: 0, border: "1px solid #343741", borderRadius: 7, background: "#15171d", color: "#f3f4f6", padding: "10px 11px", outline: "none", font: "inherit", boxSizing: "border-box" };
-const button: CSSProperties = { border: "1px solid #3a3d47", borderRadius: 7, background: "#232630", color: "#f4f4f5", padding: "8px 12px", cursor: "pointer", font: "inherit", fontSize: 12 };
-const primary: CSSProperties = { ...button, background: "#f0b323", color: "#181818", borderColor: "#f0b323", fontWeight: 700 };
-const danger: CSSProperties = { ...button, background: "transparent", color: "#db8e88", borderColor: "#543331" };
-const muted: CSSProperties = { color: "#9298a5", fontSize: 12, margin: 0, lineHeight: 1.9 };
-const small: CSSProperties = { color: "#858b99", fontSize: 10, margin: "4px 0 0", lineHeight: 1.8 };
-const grid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", gap: 16, alignItems: "start" };
-const card: CSSProperties = { border: "1px solid #30333d", borderRadius: 8, padding: 13, background: "#14161b" };
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 7, marginTop: 10 };
-const two: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 11 };
-const pill = (ok: boolean): CSSProperties => ({ border: `1px solid ${ok ? "#3e5b43" : "#4a3836"}`, borderRadius: 20, padding: "2px 9px", color: ok ? "#a5d5a9" : "#d9a09a", fontSize: 10, whiteSpace: "nowrap" });
-const alertBox = (ok: boolean): CSSProperties => ({ margin: "0 0 12px", padding: "10px 13px", border: `1px solid ${ok ? "#38533b" : "#5a3835"}`, borderRadius: 8, background: ok ? "#172119" : "#241918", color: ok ? "#aad7ad" : "#e8aaa4", fontSize: 12 });
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <label style={{ display: "grid", gap: 6, color: "#dfe1e6", fontSize: 12 }}><span>{label}{hint && <small style={{ color: "#818795", fontWeight: 400 }}> · {hint}</small>}</span>{children}</label>;
+function destState(item: Dest): { tone: Tone; label: string } {
+  if (!item.enabled) return { tone: "neutral", label: "غیرفعال" };
+  if (item.last_status === "ok") return { tone: "ok", label: "سالم" };
+  if (item.last_status === "error") return { tone: "err", label: "خطا" };
+  return { tone: "neutral", label: "بررسی‌نشده" };
 }
 
-function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
-  return <section style={panel}><div style={{ marginBottom: 16 }}><h2 style={{ fontSize: 15, margin: "0 0 4px", fontWeight: 700 }}>{title}</h2>{note && <p style={muted}>{note}</p>}</div>{children}</section>;
+function deliveryState(status: string): { tone: Tone; label: string } {
+  if (status === "sent") return { tone: "ok", label: "ارسال شد" };
+  if (status === "queued") return { tone: "neutral", label: "در صف" };
+  if (status === "failed") return { tone: "warn", label: "تلاش مجدد" };
+  if (status === "dead") return { tone: "err", label: "ناموفق" };
+  return { tone: "info", label: "در حال ارسال" };
 }
 
 export function ControlClient() {
-  const [initData, setInitData] = useState("");
-  const [ready, setReady] = useState(false);
+  const { initData, status: telegramStatus } = useTelegram();
+  const { ask, dialog } = useConfirm();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -81,8 +68,11 @@ export function ControlClient() {
   const [data, setData] = useState<Snapshot | null>(null);
   const [tab, setTab] = useState<Tab>("destinations");
   const [dest, setDest] = useState<DestForm>(emptyDest);
+  const [destOpen, setDestOpen] = useState(false);
   const [rule, setRule] = useState<RuleForm>(emptyRule);
+  const [ruleOpen, setRuleOpen] = useState(false);
   const [adminForm, setAdminForm] = useState<AdminForm>(emptyAdmin);
+  const [adminOpen, setAdminOpen] = useState(false);
 
   const headers = useMemo(() => ({ "content-type": "application/json", "x-telegram-init-data": initData }), [initData]);
 
@@ -102,25 +92,8 @@ export function ControlClient() {
   }, []);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const connect = () => {
-      const webApp = window.Telegram?.WebApp;
-      if (!webApp?.initData) return false;
-      webApp.ready();
-      webApp.expand();
-      setInitData(webApp.initData);
-      setReady(true);
-      void load(webApp.initData);
-      return true;
-    };
-    if (!connect()) timer = setTimeout(() => setLoading(false), 2500);
-    const onReady = () => { connect(); };
-    window.addEventListener("telegram-webapp-ready", onReady);
-    return () => {
-      if (timer) clearTimeout(timer);
-      window.removeEventListener("telegram-webapp-ready", onReady);
-    };
-  }, [load]);
+    if (initData) void load(initData);
+  }, [initData, load]);
 
   async function call(action: string, values: Record<string, unknown> = {}) {
     setBusy(true);
@@ -141,6 +114,26 @@ export function ControlClient() {
 
   const can = (permission: string) => Boolean(data?.me.permissions.includes(permission));
 
+  function closeDest() {
+    setDestOpen(false);
+    setDest(emptyDest);
+  }
+
+  function openNewDest() {
+    setDest(emptyDest);
+    setDestOpen(true);
+  }
+
+  function editDest(item: Dest) {
+    setDest({
+      id: item.id, name: item.name, chatId: item.chat_id, enabled: item.enabled, isDefault: item.is_default,
+      hourly: item.hourly_limit ? String(item.hourly_limit) : "", daily: item.daily_limit ? String(item.daily_limit) : "",
+      gap: String(item.min_gap_minutes), start: String(item.window_start_hour), end: String(item.window_end_hour),
+      tz: item.timezone, days: Array.isArray(item.allowed_days) ? item.allowed_days.map(Number) : [0, 1, 2, 3, 4, 5, 6]
+    });
+    setDestOpen(true);
+  }
+
   async function saveDest(event: FormEvent) {
     event.preventDefault();
     const result = await call("save_destination", {
@@ -150,7 +143,7 @@ export function ControlClient() {
       timezone: dest.tz, allowedDays: dest.days
     });
     if (!result) return;
-    setDest(emptyDest);
+    closeDest();
     setNotice("مقصد ذخیره شد. برای اطمینان، «بررسی اتصال» را بزن.");
     await load(initData);
   }
@@ -165,10 +158,26 @@ export function ControlClient() {
   }
 
   async function removeDest(item: Dest) {
-    if (!window.confirm(`مقصد «${item.name}» حذف شود؟`)) return;
+    const confirmed = await ask({ title: `مقصد «${item.name}» حذف شود؟`, confirmLabel: "حذف مقصد", danger: true });
+    if (!confirmed) return;
     if (!(await call("delete_destination", { destinationId: item.id }))) return;
     setNotice("مقصد حذف شد.");
     await load(initData);
+  }
+
+  function closeRule() {
+    setRuleOpen(false);
+    setRule(emptyRule);
+  }
+
+  function openNewRule() {
+    setRule(emptyRule);
+    setRuleOpen(true);
+  }
+
+  function editRule(item: RuleRow) {
+    setRule({ id: item.id, name: item.name, mode: item.mode, enabled: item.enabled, allSources: item.all_sources, sourceIds: item.source_ids, destinationIds: item.destination_ids });
+    setRuleOpen(true);
   }
 
   async function saveRule(event: FormEvent) {
@@ -178,29 +187,50 @@ export function ControlClient() {
       allSources: rule.allSources, sourceIds: rule.sourceIds, destinationIds: rule.destinationIds
     });
     if (!result) return;
-    setRule(emptyRule);
+    closeRule();
     setNotice("Rule ذخیره شد.");
     await load(initData);
   }
 
   async function removeRule(item: RuleRow) {
-    if (!window.confirm(`Rule «${item.name}» حذف شود؟`)) return;
+    const confirmed = await ask({ title: `Rule «${item.name}» حذف شود؟`, confirmLabel: "حذف Rule", danger: true });
+    if (!confirmed) return;
     if (!(await call("delete_rule", { ruleId: item.id }))) return;
     setNotice("Rule حذف شد.");
     await load(initData);
+  }
+
+  function closeAdmin() {
+    setAdminOpen(false);
+    setAdminForm(emptyAdmin);
+  }
+
+  function openNewAdmin() {
+    setAdminForm(emptyAdmin);
+    setAdminOpen(true);
+  }
+
+  function editAdmin(item: AdminRow) {
+    setAdminForm({ userId: item.telegram_user_id, name: item.display_name, role: item.role, enabled: item.enabled });
+    setAdminOpen(true);
   }
 
   async function saveAdmin(event: FormEvent) {
     event.preventDefault();
     const result = await call("save_admin", { userId: Number(adminForm.userId), displayName: adminForm.name, role: adminForm.role, enabled: adminForm.enabled });
     if (!result) return;
-    setAdminForm(emptyAdmin);
+    closeAdmin();
     setNotice("مدیر ذخیره شد. او باید یک‌بار /start را برای ربات بفرستد.");
     await load(initData);
   }
 
   async function removeAdmin(item: AdminRow) {
-    if (!window.confirm(`دسترسی «${item.display_name || item.telegram_user_id}» حذف شود؟`)) return;
+    const confirmed = await ask({
+      title: `دسترسی «${item.display_name || item.telegram_user_id}» حذف شود؟`,
+      confirmLabel: "حذف دسترسی",
+      danger: true
+    });
+    if (!confirmed) return;
     if (!(await call("remove_admin", { userId: Number(item.telegram_user_id) }))) return;
     setNotice("مدیر حذف شد.");
     await load(initData);
@@ -216,9 +246,7 @@ export function ControlClient() {
     return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
   }
 
-  if (!ready && !loading) {
-    return <main dir="rtl" style={shell}><section style={{ ...panel, maxWidth: 560, margin: "15vh auto" }}><h1>مقصدها و دسترسی‌ها</h1><p style={muted}>این بخش فقط از داخل Telegram Mini App قابل استفاده است.</p><a href="/desk" style={{ color: "#d9dce2" }}>بازگشت به میز خبر</a></section></main>;
-  }
+  if (telegramStatus === "outside") return <Gate />;
 
   const tabs: { key: Tab; label: string }[] = [
     { key: "destinations", label: "مقصدها" },
@@ -228,229 +256,445 @@ export function ControlClient() {
   ];
 
   return (
-    <main dir="rtl" style={shell}>
-      <div style={wrap}>
-        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap", marginBottom: 20 }}>
+    <Shell title="مقصدها و دسترسی‌ها" busy={loading || busy}>
+      <div className="ce-page">
+        <div className="ce-page-head">
           <div>
-            <p style={{ margin: "0 0 7px", color: "#8f95a3", font: "600 10px/1.5 ui-monospace,monospace", letterSpacing: 1.4 }}>CONTENT ENGINE / CONTROL</p>
-            <h1 style={{ fontSize: 25, margin: "0 0 6px", fontWeight: 750 }}>مقصدها، قوانین و دسترسی‌ها</h1>
-            <p style={muted}>{data ? `نقش شما: ${ROLE_LABELS[data.me.role]}` : "در حال بارگذاری…"}</p>
+            <h1>مقصدها، قوانین و دسترسی‌ها</h1>
+            <p>{data ? `نقش شما: ${ROLE_LABELS[data.me.role]}` : "در حال بارگذاری…"}</p>
           </div>
-          <a href="/desk" style={{ ...button, textDecoration: "none" }}>بازگشت به میز خبر ↗</a>
-        </header>
+        </div>
 
-        {error && <div style={alertBox(false)}>{error}</div>}
-        {notice && <div style={alertBox(true)}>{notice}</div>}
-
-        <nav style={{ display: "flex", gap: 18, borderBottom: "1px solid #2b2e37", marginBottom: 18, overflowX: "auto" }}>
+        <nav className="ce-tabs" role="tablist" aria-label="بخش‌ها">
           {tabs.map((item) => (
-            <button key={item.key} onClick={() => setTab(item.key)} style={{ background: "none", border: 0, borderBottom: tab === item.key ? "2px solid #f0b323" : "2px solid transparent", color: tab === item.key ? "#f1f2f4" : "#8f95a3", padding: "10px 2px", cursor: "pointer", font: "inherit", fontSize: 13, whiteSpace: "nowrap" }}>{item.label}</button>
+            <button key={item.key} type="button" role="tab" className="ce-tab" aria-selected={tab === item.key} onClick={() => setTab(item.key)}>
+              {item.label}
+            </button>
           ))}
         </nav>
 
-        {loading && !data && <p style={muted}>در حال دریافت اطلاعات…</p>}
+        {loading && !data && <Card flush><Skeleton rows={3} /></Card>}
 
         {data && tab === "destinations" && (
-          <div style={grid}>
-            <Section title={dest.id ? "ویرایش مقصد" : "افزودن مقصد"} note="هر مقصد سقف و ساعت انتشار مستقل دارد.">
-              {can("destinations.manage") ? (
-                <form onSubmit={saveDest} style={{ display: "grid", gap: 13 }}>
-                  <Field label="نام مقصد"><input style={input} value={dest.name} onChange={(e) => setDest({ ...dest, name: e.target.value })} required maxLength={100} /></Field>
-                  <Field label="شناسه چت" hint="@channel یا شناسه عددی"><input style={input} dir="ltr" value={dest.chatId} onChange={(e) => setDest({ ...dest, chatId: e.target.value })} required /></Field>
-                  <div style={two}>
-                    <Field label="سقف ساعتی" hint="خالی = نامحدود"><input style={input} type="number" min="1" max="1000" value={dest.hourly} onChange={(e) => setDest({ ...dest, hourly: e.target.value })} /></Field>
-                    <Field label="سقف روزانه" hint="خالی = نامحدود"><input style={input} type="number" min="1" max="10000" value={dest.daily} onChange={(e) => setDest({ ...dest, daily: e.target.value })} /></Field>
-                    <Field label="حداقل فاصله (دقیقه)"><input style={input} type="number" min="0" max="1440" value={dest.gap} onChange={(e) => setDest({ ...dest, gap: e.target.value })} /></Field>
-                    <Field label="منطقه زمانی"><input style={input} dir="ltr" value={dest.tz} onChange={(e) => setDest({ ...dest, tz: e.target.value })} /></Field>
-                    <Field label="شروع ساعت مجاز"><input style={input} type="number" min="0" max="23" value={dest.start} onChange={(e) => setDest({ ...dest, start: e.target.value })} /></Field>
-                    <Field label="پایان ساعت مجاز"><input style={input} type="number" min="1" max="24" value={dest.end} onChange={(e) => setDest({ ...dest, end: e.target.value })} /></Field>
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 12 }}>
-                    {DAYS.map((day) => (
-                      <label key={day.v} style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                        <input type="checkbox" checked={dest.days.includes(day.v)} onChange={() => setDest({ ...dest, days: dest.days.includes(day.v) ? dest.days.filter((x) => x !== day.v) : [...dest.days, day.v] })} />{day.l}
-                      </label>
-                    ))}
-                  </div>
-                  <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={dest.enabled} onChange={(e) => setDest({ ...dest, enabled: e.target.checked })} /> مقصد فعال باشد</label>
-                  <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={dest.isDefault} onChange={(e) => setDest({ ...dest, isDefault: e.target.checked })} /> مقصد پیش‌فرض (وقتی هیچ Rule فعالی نباشد)</label>
-                  <div style={row}>
-                    <button style={primary} disabled={busy}>{dest.id ? "ذخیره تغییرات" : "ثبت مقصد"}</button>
-                    {dest.id && <button type="button" style={button} onClick={() => setDest(emptyDest)}>انصراف</button>}
-                  </div>
-                </form>
-              ) : <p style={muted}>دسترسی مدیریت مقصدها را نداری.</p>}
-            </Section>
-
-            <Section title="مقصدهای ثبت‌شده" note={`${n(data.destinations.length)} مقصد`}>
-              <div style={{ display: "grid", gap: 10 }}>
-                {data.destinations.map((item) => (
-                  <article key={item.id} style={card}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <div><strong>{item.name}</strong>{item.is_default && <span style={{ ...pill(true), marginInlineStart: 8 }}>پیش‌فرض</span>}<p style={small} dir="ltr">{item.chat_id}</p></div>
-                      <span style={pill(item.enabled && item.last_status !== "error")}>{!item.enabled ? "غیرفعال" : item.last_status === "ok" ? "سالم" : item.last_status === "error" ? "خطا" : "بررسی‌نشده"}</span>
-                    </div>
-                    <p style={small}>{n(item.queued_count)} در صف · {n(item.sent_24h)} ارسال در ۲۴ ساعت · آخرین انتشار: {when(item.last_published_at)}</p>
-                    <p style={small}>سقف: {item.hourly_limit ? `${n(item.hourly_limit)}/ساعت` : "—"} · {item.daily_limit ? `${n(item.daily_limit)}/روز` : "—"} · فاصله {n(item.min_gap_minutes)} دقیقه · ساعت {n(item.window_start_hour)} تا {n(item.window_end_hour)} ({item.timezone})</p>
-                    {item.last_error && <p style={{ ...small, color: "#e6a19b" }}>{item.last_error}</p>}
-                    {can("destinations.manage") && (
-                      <div style={row}>
-                        <button style={button} disabled={busy} onClick={() => void checkDest(item, false)}>بررسی اتصال</button>
-                        <button style={button} disabled={busy} onClick={() => void checkDest(item, true)}>پیام آزمایشی</button>
-                        <button style={button} onClick={() => { setDest({ id: item.id, name: item.name, chatId: item.chat_id, enabled: item.enabled, isDefault: item.is_default, hourly: item.hourly_limit ? String(item.hourly_limit) : "", daily: item.daily_limit ? String(item.daily_limit) : "", gap: String(item.min_gap_minutes), start: String(item.window_start_hour), end: String(item.window_end_hour), tz: item.timezone, days: Array.isArray(item.allowed_days) ? item.allowed_days.map(Number) : [0, 1, 2, 3, 4, 5, 6] }); window.scrollTo({ top: 0, behavior: "smooth" }); }}>ویرایش</button>
-                        <button style={danger} disabled={busy} onClick={() => void removeDest(item)}>حذف</button>
+          <Card
+            title="مقصدهای ثبت‌شده"
+            description={`${fa(data.destinations.length)} مقصد؛ هر مقصد سقف و ساعت انتشار مستقل دارد.`}
+            flush
+            actions={can("destinations.manage") ? (
+              <button type="button" className="ce-btn ce-btn-primary ce-btn-sm" onClick={openNewDest}>
+                <Icon name="plus" size={13} />
+                افزودن مقصد
+              </button>
+            ) : undefined}
+          >
+            {data.destinations.length === 0 ? (
+              <Empty title="هنوز مقصدی ثبت نشده است" icon="send">برای انتشار، حداقل یک کانال یا چت مقصد لازم است.</Empty>
+            ) : (
+              <div className="ce-items">
+                {data.destinations.map((item) => {
+                  const state = destState(item);
+                  return (
+                    <article key={item.id} className="ce-item is-stack">
+                      <div className="ce-item-top">
+                        <div className="ce-ident">
+                          <i className="ce-dot" data-tone={state.tone} />
+                          <div>
+                            <strong>{item.name}{item.is_default && <Badge tone="info">پیش‌فرض</Badge>}</strong>
+                            <span className="ce-sub ce-mono" dir="ltr">{item.chat_id}</span>
+                          </div>
+                        </div>
+                        <Badge tone={state.tone} dot>{state.label}</Badge>
                       </div>
-                    )}
-                  </article>
-                ))}
-              </div>
-            </Section>
-          </div>
-        )}
-
-        {data && tab === "rules" && (
-          <div style={grid}>
-            <Section title={rule.id ? "ویرایش Rule" : "افزودن Rule"} note="منبع‌ها به مقصدها وصل می‌شوند. Auto فقط وقتی کار می‌کند که همهٔ Ruleهای منبع Auto باشند و Kill Switch خاموش باشد.">
-              {can("rules.manage") ? (
-                <form onSubmit={saveRule} style={{ display: "grid", gap: 13 }}>
-                  <Field label="نام Rule"><input style={input} value={rule.name} onChange={(e) => setRule({ ...rule, name: e.target.value })} required maxLength={100} /></Field>
-                  <Field label="حالت انتشار">
-                    <select style={input} value={rule.mode} onChange={(e) => setRule({ ...rule, mode: e.target.value as RuleForm["mode"] })}>
-                      {(Object.keys(MODE_LABELS) as Array<keyof typeof MODE_LABELS>).map((key) => <option key={key} value={key}>{MODE_LABELS[key]}</option>)}
-                    </select>
-                  </Field>
-                  <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={rule.allSources} onChange={(e) => setRule({ ...rule, allSources: e.target.checked })} /> همهٔ منابع</label>
-                  {!rule.allSources && (
-                    <Field label="منابع">
-                      <div style={{ display: "grid", gap: 6 }}>
-                        {data.sources.map((source) => <label key={source.id} style={{ display: "flex", gap: 7, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={rule.sourceIds.includes(source.id)} onChange={() => setRule({ ...rule, sourceIds: toggle(rule.sourceIds, source.id) })} />{source.name}</label>)}
+                      <div className="ce-kv">
+                        <div><span>در صف</span><b>{fa(item.queued_count)}</b></div>
+                        <div><span>ارسال در ۲۴ ساعت</span><b>{fa(item.sent_24h)}</b></div>
+                        <div><span>آخرین انتشار</span><b>{dateTime(item.last_published_at)}</b></div>
                       </div>
-                    </Field>
-                  )}
-                  <Field label="مقصدها">
-                    <div style={{ display: "grid", gap: 6 }}>
-                      {data.destinations.map((item) => <label key={item.id} style={{ display: "flex", gap: 7, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={rule.destinationIds.includes(item.id)} onChange={() => setRule({ ...rule, destinationIds: toggle(rule.destinationIds, item.id) })} />{item.name}</label>)}
-                    </div>
-                  </Field>
-                  <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={rule.enabled} onChange={(e) => setRule({ ...rule, enabled: e.target.checked })} /> Rule فعال باشد</label>
-                  <div style={row}>
-                    <button style={primary} disabled={busy}>{rule.id ? "ذخیره Rule" : "ثبت Rule"}</button>
-                    {rule.id && <button type="button" style={button} onClick={() => setRule(emptyRule)}>انصراف</button>}
-                  </div>
-                </form>
-              ) : <p style={muted}>دسترسی مدیریت Ruleها را نداری.</p>}
-            </Section>
-
-            <Section title="Ruleهای ثبت‌شده" note="بدون Rule فعال، خبرها با بازبینی دستی به مقصد پیش‌فرض می‌روند.">
-              {data.rules.length === 0 ? <p style={muted}>هنوز Ruleای ثبت نشده است.</p> : (
-                <div style={{ display: "grid", gap: 10 }}>
-                  {data.rules.map((item) => (
-                    <article key={item.id} style={card}>
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                        <strong>{item.name}</strong>
-                        <span style={pill(item.enabled && item.mode !== "paused")}>{item.enabled ? MODE_LABELS[item.mode] : "غیرفعال"}</span>
-                      </div>
-                      <p style={small}>منابع: {item.all_sources ? "همه" : item.source_ids.map((id) => data.sources.find((s) => s.id === id)?.name || id).join("، ") || "—"}</p>
-                      <p style={small}>مقصدها: {item.destination_ids.map((id) => data.destinations.find((d) => d.id === id)?.name || id).join("، ") || "—"}</p>
-                      {can("rules.manage") && (
-                        <div style={row}>
-                          <button style={button} onClick={() => { setRule({ id: item.id, name: item.name, mode: item.mode, enabled: item.enabled, allSources: item.all_sources, sourceIds: item.source_ids, destinationIds: item.destination_ids }); window.scrollTo({ top: 0, behavior: "smooth" }); }}>ویرایش</button>
-                          <button style={danger} disabled={busy} onClick={() => void removeRule(item)}>حذف</button>
+                      <p className="ce-sub">
+                        سقف: {item.hourly_limit ? `${fa(item.hourly_limit)}/ساعت` : "—"} · {item.daily_limit ? `${fa(item.daily_limit)}/روز` : "—"} · فاصله {fa(item.min_gap_minutes)} دقیقه · ساعت {fa(item.window_start_hour)} تا {fa(item.window_end_hour)} ({item.timezone})
+                      </p>
+                      {item.last_error && <p className="ce-note-err">{item.last_error}</p>}
+                      {can("destinations.manage") && (
+                        <div className="ce-actions">
+                          <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void checkDest(item, false)}>بررسی اتصال</button>
+                          <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void checkDest(item, true)}>
+                            <Icon name="send" size={13} />
+                            پیام آزمایشی
+                          </button>
+                          <button type="button" className="ce-btn ce-btn-sm" onClick={() => editDest(item)}>
+                            <Icon name="edit" size={13} />
+                            ویرایش
+                          </button>
+                          <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void removeDest(item)}>
+                            <Icon name="trash" size={13} />
+                            حذف
+                          </button>
                         </div>
                       )}
                     </article>
-                  ))}
-                </div>
-              )}
-            </Section>
-          </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
         )}
 
-        {data && tab === "admins" && (
-          <div style={grid}>
-            <Section title="افزودن یا ویرایش مدیر" note="شناسه عددی را از دستور /myid در چت خصوصی ربات بگیر. مدیر باید یک‌بار /start بزند.">
-              {can("admins.manage") ? (
-                <form onSubmit={saveAdmin} style={{ display: "grid", gap: 13 }}>
-                  <Field label="شناسه عددی تلگرام"><input style={input} dir="ltr" inputMode="numeric" value={adminForm.userId} onChange={(e) => setAdminForm({ ...adminForm, userId: e.target.value })} required /></Field>
-                  <Field label="نام نمایشی"><input style={input} value={adminForm.name} onChange={(e) => setAdminForm({ ...adminForm, name: e.target.value })} maxLength={80} /></Field>
-                  <Field label="نقش">
-                    <select style={input} value={adminForm.role} onChange={(e) => setAdminForm({ ...adminForm, role: e.target.value as Role })}>
-                      {(Object.keys(ROLE_LABELS) as Role[]).map((key) => <option key={key} value={key}>{ROLE_LABELS[key]}</option>)}
-                    </select>
-                  </Field>
-                  <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}><input type="checkbox" checked={adminForm.enabled} onChange={(e) => setAdminForm({ ...adminForm, enabled: e.target.checked })} /> حساب فعال باشد</label>
-                  <div style={row}>
-                    <button style={primary} disabled={busy}>ذخیره مدیر</button>
-                    <button type="button" style={button} onClick={() => setAdminForm(emptyAdmin)}>پاک‌کردن فرم</button>
-                  </div>
-                </form>
-              ) : <p style={muted}>دسترسی مدیریت مدیران را نداری.</p>}
-              <p style={{ ...small, marginTop: 14 }}>Owner: مدیریت کامل · Administrator: همه‌چیز به‌جز مدیریت هم‌سطح‌ها · Approver: ویرایش و تأیید/رد · Editor: فقط ویرایش متن · Operator: منابع، مقصدها و Rule · Viewer: فقط مشاهده.</p>
-            </Section>
-
-            <Section title="مدیران فعلی" note={`${n(data.admins.length + 1)} مدیر`}>
-              <div style={{ display: "grid", gap: 10 }}>
-                <article style={card}><div style={{ display: "flex", justifyContent: "space-between" }}><strong dir="ltr">{data.ownerId}</strong><span style={pill(true)}>مالک اصلی</span></div><p style={small}>از متغیر محیطی TELEGRAM_ADMIN_ID خوانده می‌شود و قابل حذف نیست.</p></article>
-                {data.admins.map((item) => (
-                  <article key={item.telegram_user_id} style={card}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <div><strong>{item.display_name || item.telegram_user_id}</strong><p style={small} dir="ltr">{item.telegram_user_id}</p></div>
-                      <span style={pill(item.enabled)}>{ROLE_LABELS[item.role]}{item.enabled ? "" : " · غیرفعال"}</span>
+        {data && tab === "rules" && (
+          <Card
+            title="Ruleهای ثبت‌شده"
+            description="بدون Rule فعال، خبرها با بازبینی دستی به مقصد پیش‌فرض می‌روند. Auto فقط وقتی کار می‌کند که همهٔ Ruleهای منبع Auto باشند و Kill Switch خاموش باشد."
+            flush
+            actions={can("rules.manage") ? (
+              <button type="button" className="ce-btn ce-btn-primary ce-btn-sm" onClick={openNewRule}>
+                <Icon name="plus" size={13} />
+                افزودن Rule
+              </button>
+            ) : undefined}
+          >
+            {data.rules.length === 0 ? (
+              <Empty title="هنوز Ruleای ثبت نشده است" icon="layers">با Rule می‌توانی منبع‌ها را به مقصدها وصل کنی.</Empty>
+            ) : (
+              <div className="ce-items">
+                {data.rules.map((item) => (
+                  <article key={item.id} className="ce-item is-stack">
+                    <div className="ce-item-top">
+                      <div className="ce-ident">
+                        <i className="ce-dot" data-tone={item.enabled && item.mode !== "paused" ? "ok" : "neutral"} />
+                        <strong>{item.name}</strong>
+                      </div>
+                      <Badge tone={item.enabled && item.mode !== "paused" ? "ok" : "neutral"} dot>
+                        {item.enabled ? MODE_LABELS[item.mode] : "غیرفعال"}
+                      </Badge>
                     </div>
-                    {can("admins.manage") && (
-                      <div style={row}>
-                        <button style={button} onClick={() => setAdminForm({ userId: item.telegram_user_id, name: item.display_name, role: item.role, enabled: item.enabled })}>ویرایش</button>
-                        <button style={danger} disabled={busy} onClick={() => void removeAdmin(item)}>حذف</button>
+                    <div className="ce-meta">
+                      <span>منابع: {item.all_sources ? "همه" : item.source_ids.map((id) => data.sources.find((source) => source.id === id)?.name || id).join("، ") || "—"}</span>
+                      <span>مقصدها: {item.destination_ids.map((id) => data.destinations.find((destination) => destination.id === id)?.name || id).join("، ") || "—"}</span>
+                    </div>
+                    {can("rules.manage") && (
+                      <div className="ce-actions">
+                        <button type="button" className="ce-btn ce-btn-sm" onClick={() => editRule(item)}>
+                          <Icon name="edit" size={13} />
+                          ویرایش
+                        </button>
+                        <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void removeRule(item)}>
+                          <Icon name="trash" size={13} />
+                          حذف
+                        </button>
                       </div>
                     )}
                   </article>
                 ))}
               </div>
-            </Section>
-          </div>
+            )}
+          </Card>
+        )}
+
+        {data && tab === "admins" && (
+          <Card
+            title="مدیران فعلی"
+            description={`${fa(data.admins.length + 1)} مدیر`}
+            flush
+            actions={can("admins.manage") ? (
+              <button type="button" className="ce-btn ce-btn-primary ce-btn-sm" onClick={openNewAdmin}>
+                <Icon name="plus" size={13} />
+                افزودن مدیر
+              </button>
+            ) : undefined}
+          >
+            <div className="ce-items">
+              <article className="ce-item is-stack">
+                <div className="ce-item-top">
+                  <div className="ce-ident">
+                    <i className="ce-dot" data-tone="ok" />
+                    <div>
+                      <strong className="ce-mono" dir="ltr">{data.ownerId}</strong>
+                      <span className="ce-sub">از متغیر محیطی TELEGRAM_ADMIN_ID خوانده می‌شود و قابل حذف نیست.</span>
+                    </div>
+                  </div>
+                  <Badge tone="ok">مالک اصلی</Badge>
+                </div>
+              </article>
+              {data.admins.map((item) => (
+                <article key={item.telegram_user_id} className="ce-item is-stack">
+                  <div className="ce-item-top">
+                    <div className="ce-ident">
+                      <i className="ce-dot" data-tone={item.enabled ? "ok" : "neutral"} />
+                      <div>
+                        <strong>{item.display_name || item.telegram_user_id}</strong>
+                        <span className="ce-sub ce-mono" dir="ltr">{item.telegram_user_id}</span>
+                      </div>
+                    </div>
+                    <Badge tone={item.enabled ? "info" : "neutral"}>{ROLE_LABELS[item.role]}{item.enabled ? "" : " · غیرفعال"}</Badge>
+                  </div>
+                  {can("admins.manage") && (
+                    <div className="ce-actions">
+                      <button type="button" className="ce-btn ce-btn-sm" onClick={() => editAdmin(item)}>
+                        <Icon name="edit" size={13} />
+                        ویرایش
+                      </button>
+                      <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void removeAdmin(item)}>
+                        <Icon name="trash" size={13} />
+                        حذف
+                      </button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+            <div style={{ padding: "14px 20px", borderTop: "1px solid var(--line)" }}>
+              <p className="ce-help">Owner: مدیریت کامل · Administrator: همه‌چیز به‌جز مدیریت هم‌سطح‌ها · Approver: ویرایش و تأیید/رد · Editor: فقط ویرایش متن · Operator: منابع، مقصدها و Rule · Viewer: فقط مشاهده.</p>
+            </div>
+          </Card>
         )}
 
         {data && tab === "system" && (
-          <div style={{ display: "grid", gap: 16 }}>
-            <Section title="کنترل انتشار خودکار" note="Kill Switch انتشارهای خودکار را فوراً متوقف می‌کند و صف و پیش‌نویس‌ها حذف نمی‌شوند.">
-              <div style={{ display: "grid", gap: 12 }}>
-                <label style={{ display: "flex", gap: 9, alignItems: "center", fontSize: 13 }}>
-                  <input type="checkbox" disabled={busy || !can("system.manage")} checked={data.settings.killSwitch} onChange={(e) => void setSwitch("global_kill_switch", e.target.checked)} />
-                  Global Kill Switch {data.settings.killSwitch ? "(روشن؛ انتشار خودکار متوقف است)" : "(خاموش)"}
-                </label>
-                <label style={{ display: "flex", gap: 9, alignItems: "center", fontSize: 13 }}>
-                  <input type="checkbox" disabled={busy || !can("system.manage")} checked={data.settings.autoPublishEnabled} onChange={(e) => void setSwitch("auto_publish_enabled", e.target.checked)} />
-                  اجازهٔ انتشار خودکار {data.settings.autoPublishEnabled ? "(فعال)" : "(غیرفعال)"}
-                </label>
-              </div>
-            </Section>
-
-            <Section title="آخرین ارسال‌ها" note="وضعیت هر مقصد مستقل است.">
-              {data.deliveries.length === 0 ? <p style={muted}>هنوز ارسالی ثبت نشده است.</p> : data.deliveries.map((item, index) => (
-                <div key={`${item.article_id}-${index}`} style={{ display: "flex", gap: 12, padding: "11px 0", borderBottom: "1px solid #2b2e37", alignItems: "flex-start" }}>
-                  <span style={pill(item.status === "sent")}>{item.status === "sent" ? "ارسال شد" : item.status === "queued" ? "در صف" : item.status === "failed" ? "تلاش مجدد" : item.status === "dead" ? "ناموفق" : "در حال ارسال"}</span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <strong style={{ fontSize: 12 }}>{item.title}</strong>
-                    <p style={small}>{item.destination_name} · {item.origin === "auto" ? "خودکار" : "دستی"} · {when(item.sent_at || item.queued_at)}</p>
-                    {item.error_message && <p style={{ ...small, color: "#e6a19b" }}>{item.error_message}</p>}
+          <>
+            <Card title="کنترل انتشار خودکار" description="Kill Switch انتشارهای خودکار را فوراً متوقف می‌کند و صف و پیش‌نویس‌ها حذف نمی‌شوند." flush>
+              <div className="ce-items">
+                <div className="ce-item" style={{ gridTemplateColumns: "minmax(0,1fr) auto" }}>
+                  <div className="ce-ident">
+                    <i className="ce-dot" data-tone={data.settings.killSwitch ? "err" : "ok"} />
+                    <div>
+                      <strong>Global Kill Switch</strong>
+                      <span className="ce-sub">{data.settings.killSwitch ? "روشن؛ انتشار خودکار متوقف است." : "خاموش"}</span>
+                    </div>
                   </div>
+                  <Switch
+                    checked={data.settings.killSwitch}
+                    disabled={busy || !can("system.manage")}
+                    onChange={(value) => void setSwitch("global_kill_switch", value)}
+                    ariaLabel="Global Kill Switch"
+                  />
                 </div>
-              ))}
-            </Section>
+                <div className="ce-item" style={{ gridTemplateColumns: "minmax(0,1fr) auto" }}>
+                  <div className="ce-ident">
+                    <i className="ce-dot" data-tone={data.settings.autoPublishEnabled ? "ok" : "neutral"} />
+                    <div>
+                      <strong>اجازهٔ انتشار خودکار</strong>
+                      <span className="ce-sub">{data.settings.autoPublishEnabled ? "فعال" : "غیرفعال"}</span>
+                    </div>
+                  </div>
+                  <Switch
+                    checked={data.settings.autoPublishEnabled}
+                    disabled={busy || !can("system.manage")}
+                    onChange={(value) => void setSwitch("auto_publish_enabled", value)}
+                    ariaLabel="اجازهٔ انتشار خودکار"
+                  />
+                </div>
+              </div>
+            </Card>
+
+            <Card title="آخرین ارسال‌ها" description="وضعیت هر مقصد مستقل است." flush>
+              {data.deliveries.length === 0 ? (
+                <Empty title="هنوز ارسالی ثبت نشده است" icon="send" />
+              ) : (
+                data.deliveries.map((item, index) => {
+                  const state = deliveryState(item.status);
+                  return (
+                    <div key={`${item.article_id}-${index}`} className="ce-event">
+                      <Badge tone={state.tone} dot>{state.label}</Badge>
+                      <div>
+                        <strong>{item.title}</strong>
+                        <p className="ce-sub">{item.destination_name} · {item.origin === "auto" ? "خودکار" : "دستی"} · {dateTime(item.sent_at || item.queued_at)}</p>
+                        {item.error_message && <p className="ce-note-err">{item.error_message}</p>}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </Card>
 
             {data.activity.length > 0 && (
-              <Section title="گزارش فعالیت‌ها">
+              <Card title="گزارش فعالیت‌ها" flush>
                 {data.activity.map((item) => (
-                  <div key={item.id} style={{ padding: "9px 0", borderBottom: "1px solid #2b2e37", fontSize: 12 }}>
-                    <strong dir="ltr">{item.action}</strong> <span style={small}>{item.target} {item.detail && `· ${item.detail}`}</span>
-                    <p style={small}>{item.actor_id || "سیستم"} · {when(item.created_at)}</p>
+                  <div key={item.id} className="ce-event">
+                    <div>
+                      <strong className="ce-mono" dir="ltr">{item.action}</strong>
+                      <p className="ce-sub">{item.target}{item.detail && ` · ${item.detail}`}</p>
+                      <p className="ce-sub">{item.actor_id || "سیستم"} · {dateTime(item.created_at)}</p>
+                    </div>
                   </div>
                 ))}
-              </Section>
+              </Card>
             )}
-          </div>
+          </>
         )}
       </div>
-    </main>
+
+      <Modal
+        open={destOpen}
+        onClose={closeDest}
+        onSubmit={saveDest}
+        size="lg"
+        title={dest.id ? "ویرایش مقصد" : "افزودن مقصد"}
+        description="هر مقصد سقف و ساعت انتشار مستقل دارد."
+        footer={
+          <>
+            <button type="button" className="ce-btn" onClick={closeDest}>انصراف</button>
+            <button type="submit" className="ce-btn ce-btn-primary" disabled={busy}>
+              {busy && <span className="ce-spin" />}
+              {dest.id ? "ذخیره تغییرات" : "ثبت مقصد"}
+            </button>
+          </>
+        }
+      >
+        <div className="ce-form">
+          <Field label="نام مقصد">
+            <input className="ce-input" value={dest.name} onChange={(event) => setDest({ ...dest, name: event.target.value })} required maxLength={100} />
+          </Field>
+          <Field label="شناسه چت" hint="@channel یا شناسه عددی">
+            <input className="ce-input" dir="ltr" value={dest.chatId} onChange={(event) => setDest({ ...dest, chatId: event.target.value })} required />
+          </Field>
+          <div className="ce-grid-2">
+            <Field label="سقف ساعتی" hint="خالی = نامحدود">
+              <input className="ce-input" type="number" min="1" max="1000" value={dest.hourly} onChange={(event) => setDest({ ...dest, hourly: event.target.value })} />
+            </Field>
+            <Field label="سقف روزانه" hint="خالی = نامحدود">
+              <input className="ce-input" type="number" min="1" max="10000" value={dest.daily} onChange={(event) => setDest({ ...dest, daily: event.target.value })} />
+            </Field>
+            <Field label="حداقل فاصله" hint="دقیقه">
+              <input className="ce-input" type="number" min="0" max="1440" value={dest.gap} onChange={(event) => setDest({ ...dest, gap: event.target.value })} />
+            </Field>
+            <Field label="منطقه زمانی">
+              <input className="ce-input" dir="ltr" value={dest.tz} onChange={(event) => setDest({ ...dest, tz: event.target.value })} />
+            </Field>
+            <Field label="شروع ساعت مجاز">
+              <input className="ce-input" type="number" min="0" max="23" value={dest.start} onChange={(event) => setDest({ ...dest, start: event.target.value })} />
+            </Field>
+            <Field label="پایان ساعت مجاز">
+              <input className="ce-input" type="number" min="1" max="24" value={dest.end} onChange={(event) => setDest({ ...dest, end: event.target.value })} />
+            </Field>
+          </div>
+          <div className="ce-field">
+            <span className="ce-label">روزهای مجاز</span>
+            <div className="ce-chips">
+              {DAYS.map((day) => (
+                <label key={day.v} className="ce-chip">
+                  <input
+                    type="checkbox"
+                    checked={dest.days.includes(day.v)}
+                    onChange={() => setDest({ ...dest, days: dest.days.includes(day.v) ? dest.days.filter((value) => value !== day.v) : [...dest.days, day.v] })}
+                  />
+                  {day.l}
+                </label>
+              ))}
+            </div>
+          </div>
+          <label className="ce-check">
+            <input type="checkbox" checked={dest.enabled} onChange={(event) => setDest({ ...dest, enabled: event.target.checked })} />
+            مقصد فعال باشد
+          </label>
+          <label className="ce-check">
+            <input type="checkbox" checked={dest.isDefault} onChange={(event) => setDest({ ...dest, isDefault: event.target.checked })} />
+            مقصد پیش‌فرض (وقتی هیچ Rule فعالی نباشد)
+          </label>
+        </div>
+      </Modal>
+
+      <Modal
+        open={ruleOpen}
+        onClose={closeRule}
+        onSubmit={saveRule}
+        title={rule.id ? "ویرایش Rule" : "افزودن Rule"}
+        description="منبع‌ها را به مقصدها وصل کن."
+        footer={
+          <>
+            <button type="button" className="ce-btn" onClick={closeRule}>انصراف</button>
+            <button type="submit" className="ce-btn ce-btn-primary" disabled={busy}>
+              {busy && <span className="ce-spin" />}
+              {rule.id ? "ذخیره Rule" : "ثبت Rule"}
+            </button>
+          </>
+        }
+      >
+        <div className="ce-form">
+          <Field label="نام Rule">
+            <input className="ce-input" value={rule.name} onChange={(event) => setRule({ ...rule, name: event.target.value })} required maxLength={100} />
+          </Field>
+          <Field label="حالت انتشار">
+            <select className="ce-select" value={rule.mode} onChange={(event) => setRule({ ...rule, mode: event.target.value as RuleForm["mode"] })}>
+              {(Object.keys(MODE_LABELS) as Array<keyof typeof MODE_LABELS>).map((key) => <option key={key} value={key}>{MODE_LABELS[key]}</option>)}
+            </select>
+          </Field>
+          <label className="ce-check">
+            <input type="checkbox" checked={rule.allSources} onChange={(event) => setRule({ ...rule, allSources: event.target.checked })} />
+            همهٔ منابع
+          </label>
+          {!rule.allSources && (
+            <div className="ce-field">
+              <span className="ce-label">منابع</span>
+              <div className="ce-checklist">
+                {data?.sources.map((source) => (
+                  <label key={source.id} className="ce-check">
+                    <input type="checkbox" checked={rule.sourceIds.includes(source.id)} onChange={() => setRule({ ...rule, sourceIds: toggle(rule.sourceIds, source.id) })} />
+                    {source.name}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="ce-field">
+            <span className="ce-label">مقصدها</span>
+            <div className="ce-checklist">
+              {data?.destinations.map((item) => (
+                <label key={item.id} className="ce-check">
+                  <input type="checkbox" checked={rule.destinationIds.includes(item.id)} onChange={() => setRule({ ...rule, destinationIds: toggle(rule.destinationIds, item.id) })} />
+                  {item.name}
+                </label>
+              ))}
+            </div>
+          </div>
+          <label className="ce-check">
+            <input type="checkbox" checked={rule.enabled} onChange={(event) => setRule({ ...rule, enabled: event.target.checked })} />
+            Rule فعال باشد
+          </label>
+        </div>
+      </Modal>
+
+      <Modal
+        open={adminOpen}
+        onClose={closeAdmin}
+        onSubmit={saveAdmin}
+        title={adminForm.userId && data?.admins.some((item) => item.telegram_user_id === adminForm.userId) ? "ویرایش مدیر" : "افزودن مدیر"}
+        description="شناسه عددی را از دستور /myid در چت خصوصی ربات بگیر. مدیر باید یک‌بار /start بزند."
+        footer={
+          <>
+            <button type="button" className="ce-btn" onClick={closeAdmin}>انصراف</button>
+            <button type="submit" className="ce-btn ce-btn-primary" disabled={busy}>
+              {busy && <span className="ce-spin" />}
+              ذخیره مدیر
+            </button>
+          </>
+        }
+      >
+        <div className="ce-form">
+          <Field label="شناسه عددی تلگرام">
+            <input className="ce-input" dir="ltr" inputMode="numeric" value={adminForm.userId} onChange={(event) => setAdminForm({ ...adminForm, userId: event.target.value })} required />
+          </Field>
+          <Field label="نام نمایشی">
+            <input className="ce-input" value={adminForm.name} onChange={(event) => setAdminForm({ ...adminForm, name: event.target.value })} maxLength={80} />
+          </Field>
+          <Field label="نقش">
+            <select className="ce-select" value={adminForm.role} onChange={(event) => setAdminForm({ ...adminForm, role: event.target.value as Role })}>
+              {(Object.keys(ROLE_LABELS) as Role[]).map((key) => <option key={key} value={key}>{ROLE_LABELS[key]}</option>)}
+            </select>
+          </Field>
+          <label className="ce-check">
+            <input type="checkbox" checked={adminForm.enabled} onChange={(event) => setAdminForm({ ...adminForm, enabled: event.target.checked })} />
+            حساب فعال باشد
+          </label>
+        </div>
+      </Modal>
+
+      {dialog}
+
+      {(error || notice) && (
+        <Toast
+          tone={error ? "error" : "ok"}
+          message={error || notice}
+          onClose={() => { setError(""); setNotice(""); }}
+        />
+      )}
+    </Shell>
   );
 }
