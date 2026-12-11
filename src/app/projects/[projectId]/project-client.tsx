@@ -27,10 +27,10 @@ type Access = { id: number; projectId: string; role: string; displayName: string
 
 const modules = [
   { title: "Overview", description: "وضعیت کلی فرایند و عملیات اخیر", icon: "grid", href: "", active: true },
-  { title: "Sources", description: "منابع دریافت خبر و زمان‌بندی آن‌ها", icon: "rss", href: "/desk/sources", active: true },
-  { title: "News Queue", description: "بررسی و مدیریت پیش‌نویس‌ها", icon: "news", href: "/desk", active: true },
-  { title: "AI Studio", description: "اتصال‌ها و پروفایل‌های پردازش", icon: "cpu", href: "/desk/models", active: true },
-  { title: "Destinations & Rules", description: "مقصدها و مسیرهای انتشار", icon: "send", href: "/desk/control", active: true },
+  { title: "Sources", description: "منابع دریافت خبر و زمان‌بندی آن‌ها", icon: "rss", href: "/sources", active: true },
+  { title: "News Queue", description: "بررسی و مدیریت پیش‌نویس‌ها", icon: "news", href: "/queue", active: false },
+  { title: "AI Studio", description: "اتصال‌ها و پروفایل‌های پردازش", icon: "cpu", href: "/models", active: true },
+  { title: "Destinations & Rules", description: "مقصدها و مسیرهای انتشار", icon: "send", href: "/control", active: false },
   { title: "Scheduler", description: "زمان‌بندی دریافت و انتشار", icon: "sliders", href: "", active: false },
   { title: "Media Library", description: "فایل‌ها و دارایی‌های پروژه", icon: "archive", href: "", active: false },
   { title: "Activity & Logs", description: "تاریخچه عملیات و رویدادها", icon: "archive", href: "", active: false }
@@ -129,17 +129,9 @@ export function ProjectClient({ projectId }: { projectId: string }) {
         <nav className="ws-project-nav">
           <small>PROJECT</small>
           <Link href={`/projects/${project.id}`} aria-current="page"><Icon name="grid" size={15}/>Overview</Link>
-          {defaultProject ? modules.filter((item) => item.title !== "Overview").map((item) => (
-            item.active ? <Link href={item.href} key={item.title}><Icon name={item.icon} size={15}/>{item.title}</Link> : <button type="button" key={item.title} disabled><Icon name={item.icon} size={15}/>{item.title}<span>بعداً</span></button>
-          )) : (
-            <>
-              <button type="button" disabled><Icon name="rss" size={15}/>Sources<span>Setup</span></button>
-              <button type="button" disabled><Icon name="news" size={15}/>News Queue<span>Setup</span></button>
-              <button type="button" disabled><Icon name="cpu" size={15}/>AI Studio<span>Setup</span></button>
-              <button type="button" disabled><Icon name="send" size={15}/>Destinations<span>Setup</span></button>
-              <button type="button" disabled><Icon name="sliders" size={15}/>Scheduler<span>Setup</span></button>
-            </>
-          )}
+          {modules.filter((item) => item.title !== "Overview").map((item) => (
+            (item.active && (item.title !== "Sources" || defaultProject)) ? <Link href={`/projects/${project.id}${item.href}`} key={item.title}><Icon name={item.icon} size={15}/>{item.title}</Link> : <button type="button" key={item.title} disabled><Icon name={item.icon} size={15}/>{item.title}<span>بعداً</span></button>
+          ))}
           <small>PROJECT MANAGEMENT</small>
           <Link href={`/projects/${project.id}/members`}><Icon name="users" size={15}/>Members</Link>
           {isManager && <Link href={`/projects/${project.id}/settings`}><Icon name="sliders" size={15}/>Project Settings</Link>}
@@ -170,12 +162,12 @@ export function ProjectClient({ projectId }: { projectId: string }) {
             <div className="ws-project-stat"><small>در صف بررسی</small><b>{Number(project.pending_count || 0).toLocaleString("fa-IR")}</b></div>
           </div>
 
-          {defaultProject ? (
+          {project.status !== "setup" ? (
             <section className="ws-project-panel">
               <div className="ws-panel-head"><div><h2>فضای کاری پروژه</h2><p>این پروژه، فرایند خبری فعلی را در خود نگه می‌دارد. منابع، مدل‌ها، مقصدها و صف فعلی در همین فضای کاری در دسترس‌اند.</p></div><span className="ws-live-dot">LIVE</span></div>
               <div className="ws-module-grid">
                 {modules.filter((item) => item.title !== "Overview").map((item) => (
-                  item.active ? <Link href={item.href} className="ws-module-card" key={item.title}><span><Icon name={item.icon} size={16}/></span><div><b>{item.title}</b><small>{item.description}</small></div><Icon name="forward" size={13}/></Link> : <div className="ws-module-card is-disabled" key={item.title}><span><Icon name={item.icon} size={16}/></span><div><b>{item.title}</b><small>{item.description}</small></div><small>به‌زودی</small></div>
+                  (item.active && (item.title !== "Sources" || defaultProject)) ? <Link href={`/projects/${project.id}${item.href}`} className="ws-module-card" key={item.title}><span><Icon name={item.icon} size={16}/></span><div><b>{item.title}</b><small>{item.description}</small></div><Icon name="forward" size={13}/></Link> : <div className="ws-module-card is-disabled" key={item.title}><span><Icon name={item.icon} size={16}/></span><div><b>{item.title}</b><small>{item.description}</small></div><small>به‌زودی</small></div>
                 ))}
               </div>
             </section>
@@ -187,17 +179,17 @@ export function ProjectClient({ projectId }: { projectId: string }) {
                 {steps.map((step, index) => {
                   const selected = index === currentStep;
                   const completed = false;
-                  const available = step.id === "identity" || step.id === "team";
+                  const available = step.id === "identity" || step.id === "ai" || step.id === "team" || (step.id === "sources" && defaultProject);
                   return (
                     <div className={`ws-setup-item${selected ? " is-current" : ""}${completed ? " is-done" : ""}${!available ? " is-locked" : ""}`} key={step.id}>
                       <span>{completed ? <Icon name="check" size={13}/> : index + 1}</span>
                       <div><b>{step.title}</b><small>{step.description}</small></div>
-                      {step.id === "team" ? <Link href={`/projects/${project.id}/members`}>مدیریت اعضا</Link> : selected && step.id === "identity" && isManager ? <button type="button" disabled={stepBusy} onClick={() => void saveStep("sources")}>{stepBusy ? "ذخیره…" : "شروع راه‌اندازی"}</button> : !available ? <small>پس از جداسازی عملیاتی پروژه</small> : completed ? <Icon name="check" size={14}/> : null}
+                      {step.id === "team" ? <Link href={`/projects/${project.id}/members`}>مدیریت اعضا</Link> : step.id === "sources" && defaultProject ? <Link href={`/projects/${project.id}/sources`}>تنظیم منابع</Link> : step.id === "sources" ? <small>پس از جداسازی Scheduler</small> : step.id === "ai" ? <Link href={`/projects/${project.id}/models`}>تنظیم مدل‌ها</Link> : selected && step.id === "identity" && isManager ? <button type="button" disabled={stepBusy} onClick={() => void saveStep("sources")}>{stepBusy ? "ذخیره…" : "شروع راه‌اندازی"}</button> : !available ? <small>در مرحله بعد فعال می‌شود</small> : completed ? <Icon name="check" size={14}/> : null}
                     </div>
                   );
                 })}
               </div>
-              <p className="ws-setup-note">ساخت پروژه و مدیریت اعضا فعال است. اتصال جداگانه منابع، صف، پروفایل‌های AI، مقصدها و Scheduler باید در مرحله بعد به تمام APIها و Jobها متصل شود؛ تا آن زمان این پروژه صرفاً در حالت Setup می‌ماند تا اطلاعات پروژه فعلی با آن مخلوط نشود.</p>
+              <p className="ws-setup-note">پروفایل‌های AI این پروژه مستقل از پروژه‌های دیگر ذخیره می‌شوند. اتصال منابع تا تکمیل جداسازی Scheduler فعال نمی‌شود تا هیچ خبری وارد صف پروژه اشتباه نشود. صف خبرها، مقصدها، قوانین و Scheduler در مرحله بعد متصل می‌شوند.</p>
             </section>
           )}
         </div>

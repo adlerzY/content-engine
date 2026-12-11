@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { authorizeAdmin } from "@/lib/access";
+import { authorizeProject, projectIdFromRequest } from "@/lib/workspaces";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
 
 export const runtime = "nodejs";
@@ -37,16 +37,17 @@ function validRetention(value: unknown): number | null | undefined {
   return Number.isInteger(number) && number >= 1 && number <= 365 ? number : undefined;
 }
 
-async function getSetting(key: string, fallback: number): Promise<number> {
+async function getSetting(key: string, fallback: number, projectId: string): Promise<number> {
   const rows = await db()`
-    SELECT value FROM app_settings WHERE setting_key = ${key} LIMIT 1
+    SELECT value FROM project_settings WHERE project_id = ${projectId} AND setting_key = ${key} LIMIT 1
   ` as unknown as Array<{ value: number | string }>;
   const value = Number(rows[0]?.value ?? fallback);
   return Number.isFinite(value) ? value : fallback;
 }
 
 export async function GET(request: Request) {
-  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
+  const projectId = projectIdFromRequest(request);
+  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
 
   try {
     const sources = await db()`
@@ -59,7 +60,8 @@ export async function GET(request: Request) {
              COUNT(article.id)::int AS total_articles,
              COUNT(article.id) FILTER (WHERE article.status = 'pending_review')::int AS pending_articles
       FROM news_sources AS source
-      LEFT JOIN articles AS article ON article.origin_source_id = source.id
+      LEFT JOIN articles AS article ON article.origin_source_id = source.id AND article.project_id = ${projectId}
+      WHERE source.project_id = ${projectId}
       GROUP BY source.id
       ORDER BY source.archived_at NULLS FIRST, source.created_at ASC
     `;
@@ -68,9 +70,9 @@ export async function GET(request: Request) {
       ok: true,
       sources,
       settings: {
-        retentionDays: await getSetting("retention_days", 14),
-        dedupRetentionDays: await getSetting("dedup_retention_days", 365),
-        logRetentionDays: await getSetting("log_retention_days", 90)
+        retentionDays: await getSetting("retention_days", 14, projectId),
+        dedupRetentionDays: await getSetting("dedup_retention_days", 365, projectId),
+        logRetentionDays: await getSetting("log_retention_days", 90, projectId)
       }
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
@@ -80,7 +82,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
+  const projectId = projectIdFromRequest(request);
+  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
+  if (projectId !== "content-engine") return Response.json({ ok: false, error: "اتصال Scheduler این پروژه در مرحله بعد فعال می‌شود." }, { status: 409 });
 
   let payload: Record<string, unknown>;
   try {
@@ -108,11 +112,11 @@ export async function POST(request: Request) {
         { setting_key: "log_retention_days", value: logRetentionDays }
       ];
       await db()`
-        INSERT INTO app_settings (setting_key, value, updated_at)
-        SELECT item.setting_key, item.value, NOW()
+        INSERT INTO project_settings (project_id, setting_key, value, updated_at)
+        SELECT ${projectId}, item.setting_key, item.value, NOW()
         FROM jsonb_to_recordset(${JSON.stringify(settingsPayload)}::jsonb)
           AS item(setting_key text, value jsonb)
-        ON CONFLICT (setting_key) DO UPDATE
+        ON CONFLICT (project_id, setting_key) DO UPDATE
           SET value = EXCLUDED.value, updated_at = NOW()
       `;
       return Response.json({ ok: true });
@@ -136,11 +140,11 @@ export async function POST(request: Request) {
     const excludeKeywords = parseKeywords(payload.excludeKeywords);
     const idRows = await db()`
       INSERT INTO news_sources (
-        id, name, kind, feed_url, enabled, poll_interval_minutes,
+        id, project_id, name, kind, feed_url, enabled, poll_interval_minutes,
         include_keywords, exclude_keywords, retention_days, next_fetch_at
       )
       VALUES (
-        gen_random_uuid()::text, ${name}, 'rss', ${safeUrl.toString()}, TRUE,
+        gen_random_uuid()::text, ${projectId}, ${name}, 'rss', ${safeUrl.toString()}, TRUE,
         ${pollIntervalMinutes}, ${JSON.stringify(includeKeywords)}::jsonb,
         ${JSON.stringify(excludeKeywords)}::jsonb, ${retentionDays}, NOW()
       )
@@ -154,7 +158,9 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
+  const projectId = projectIdFromRequest(request);
+  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
+  if (projectId !== "content-engine") return Response.json({ ok: false, error: "ویرایش منابع این پروژه پس از جداسازی Scheduler فعال می‌شود." }, { status: 409 });
 
   let payload: Record<string, unknown>;
   try {
@@ -170,7 +176,7 @@ export async function PATCH(request: Request) {
     const existingRows = await db()`
       SELECT id, name, feed_url, poll_interval_minutes, include_keywords,
              exclude_keywords, retention_days, enabled
-      FROM news_sources WHERE id = ${sourceId} LIMIT 1
+      FROM news_sources WHERE id = ${sourceId} AND project_id = ${projectId} LIMIT 1
     ` as unknown as Array<{
       id: string; name: string; feed_url: string; poll_interval_minutes: number;
       include_keywords: unknown; exclude_keywords: unknown; retention_days: number | null; enabled: boolean;
@@ -211,7 +217,7 @@ export async function PATCH(request: Request) {
           retention_days = ${retention}, archived_at = NULL,
           next_fetch_at = CASE WHEN ${enabled} THEN NOW() ELSE next_fetch_at END,
           updated_at = NOW()
-      WHERE id = ${sourceId}
+      WHERE id = ${sourceId} AND project_id = ${projectId}
     `;
 
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
@@ -222,7 +228,9 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
+  const projectId = projectIdFromRequest(request);
+  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
+  if (projectId !== "content-engine") return Response.json({ ok: false, error: "مدیریت منابع این پروژه پس از جداسازی Scheduler فعال می‌شود." }, { status: 409 });
 
   let payload: { sourceId?: unknown };
   try {
@@ -238,7 +246,7 @@ export async function DELETE(request: Request) {
   const rows = await db()`
     UPDATE news_sources
     SET enabled = FALSE, archived_at = NOW(), updated_at = NOW()
-    WHERE id = ${payload.sourceId} AND archived_at IS NULL
+    WHERE id = ${payload.sourceId} AND project_id = ${projectId} AND archived_at IS NULL
     RETURNING id
   `;
   if (!rows.length) return Response.json({ ok: false, error: "منبع پیدا نشد یا قبلاً بایگانی شده است." }, { status: 404 });

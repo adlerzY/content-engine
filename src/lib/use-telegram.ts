@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 
 export type TelegramWebApp = {
   initData: string;
@@ -35,6 +36,9 @@ export type TelegramStatus = "connecting" | "ready" | "outside";
 const BACKGROUND = "#0a0a0a";
 
 export function useTelegram() {
+  const pathname = usePathname() || "/";
+  const match = pathname.match(/^\/projects\/([^/]+)/);
+  const projectId = match ? decodeURIComponent(match[1]) : "content-engine";
   const [initData, setInitData] = useState("");
   const [status, setStatus] = useState<TelegramStatus>("connecting");
 
@@ -74,5 +78,5 @@ export function useTelegram() {
     };
   }, []);
 
-  return { initData, status };
+  return { initData, status, projectId };
 }

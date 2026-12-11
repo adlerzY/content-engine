@@ -53,7 +53,7 @@ function statusOf(source: Source): { tone: Tone; label: string } {
 }
 
 export function SourcesClient() {
-  const { initData, status: telegramStatus } = useTelegram();
+  const { initData, status: telegramStatus, projectId } = useTelegram();
   const { ask, dialog } = useConfirm();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -73,8 +73,9 @@ export function SourcesClient() {
 
   const headers = useMemo(() => ({
     "content-type": "application/json",
-    "x-telegram-init-data": initData
-  }), [initData]);
+    "x-telegram-init-data": initData,
+    "x-project-id": projectId
+  }), [initData, projectId]);
 
   const loadData = useCallback(async (auth: string) => {
     setLoading(true);
@@ -82,7 +83,7 @@ export function SourcesClient() {
     try {
       const response = await fetch("/api/desk/sources", {
         method: "GET", cache: "no-store",
-        headers: { "x-telegram-init-data": auth }
+        headers: { "x-telegram-init-data": auth, "x-project-id": projectId }
       });
       const result = await response.json() as { ok?: boolean; error?: string; sources?: Source[]; settings?: Settings };
       if (!response.ok || !result.ok) throw new Error(result.error || "دریافت اطلاعات ناموفق بود.");
@@ -93,7 +94,7 @@ export function SourcesClient() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [projectId]);
 
   useEffect(() => {
     if (initData) void loadData(initData);

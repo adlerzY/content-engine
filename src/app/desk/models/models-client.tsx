@@ -66,7 +66,7 @@ function providerName(provider: Provider): string {
 }
 
 export function ModelsClient() {
-  const { initData, status: telegramStatus } = useTelegram();
+  const { initData, status: telegramStatus, projectId } = useTelegram();
   const { ask, dialog } = useConfirm();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -102,14 +102,15 @@ export function ModelsClient() {
 
   const headers = useMemo(() => ({
     "content-type": "application/json",
-    "x-telegram-init-data": initData
-  }), [initData]);
+    "x-telegram-init-data": initData,
+    "x-project-id": projectId
+  }), [initData, projectId]);
 
   const loadData = useCallback(async (auth: string) => {
     setLoading(true);
     setError("");
     try {
-      const response = await fetch("/api/desk/models", { method: "GET", cache: "no-store", headers: { "x-telegram-init-data": auth } });
+      const response = await fetch("/api/desk/models", { method: "GET", cache: "no-store", headers: { "x-telegram-init-data": auth, "x-project-id": projectId } });
       const result = await response.json() as { ok?: boolean; error?: string; connections?: Connection[]; profiles?: Profile[]; events?: UsageEvent[]; encryptionReady?: boolean };
       if (!response.ok || !result.ok) throw new Error(result.error || "دریافت تنظیمات مدل‌ها ناموفق بود.");
       const nextConnections = result.connections || [];
@@ -123,7 +124,7 @@ export function ModelsClient() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [projectId]);
 
   useEffect(() => {
     if (initData) void loadData(initData);

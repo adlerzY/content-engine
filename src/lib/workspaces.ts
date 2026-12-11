@@ -67,7 +67,7 @@ export async function authorizeProject(
   const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
   if (!userId) return null;
   const access = await resolveProjectAccess(userId, projectId);
-  return access && hasPermission(access.role, permission) ? access : null;
+  return access && permission !== "admins.manage" && hasPermission(access.role, permission) ? access : null;
 }
 
 export async function isWorkspaceManager(userId: number): Promise<boolean> {

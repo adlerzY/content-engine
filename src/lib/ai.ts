@@ -26,6 +26,7 @@ type ProfileRow = {
 };
 type Candidate = {
   profileId: string | null;
+  projectId: string;
   profileName: string;
   connectionId: string | null;
   connectionName: string;
@@ -325,9 +326,9 @@ async function callProvider(candidate: Candidate, prompt: string, timeoutMs: num
   };
 }
 
-async function loadCandidates(targetProfileId?: string): Promise<{ configuredProfiles: number; candidates: Candidate[] }> {
+async function loadCandidates(targetProfileId?: string, projectId = "content-engine"): Promise<{ configuredProfiles: number; candidates: Candidate[] }> {
   const countRows = await db()`
-    SELECT COUNT(*)::int AS total FROM ai_profiles
+    SELECT COUNT(*)::int AS total FROM ai_profiles WHERE project_id = ${projectId}
   ` as unknown as Array<{ total: number }>;
   const configuredProfiles = Number(countRows[0]?.total || 0);
 
@@ -339,7 +340,8 @@ async function loadCandidates(targetProfileId?: string): Promise<{ configuredPro
            c.daily_request_limit, c.daily_token_limit
     FROM ai_profiles AS p
     INNER JOIN ai_connections AS c ON c.id = p.connection_id
-    WHERE p.task = 'news_draft' AND p.enabled = TRUE AND c.enabled = TRUE
+    WHERE p.project_id = ${projectId} AND c.project_id = ${projectId}
+      AND p.task = 'news_draft' AND p.enabled = TRUE AND c.enabled = TRUE
       AND (${targetProfileId ?? null}::text IS NULL OR p.id = ${targetProfileId ?? null})
     ORDER BY p.priority ASC, p.created_at ASC
     LIMIT 12
@@ -351,6 +353,7 @@ async function loadCandidates(targetProfileId?: string): Promise<{ configuredPro
     try {
       candidates.push({
         profileId: row.profile_id,
+        projectId,
         profileName: row.profile_name,
         connectionId: row.connection_id,
         connectionName: row.connection_name,
@@ -411,10 +414,10 @@ async function writeUsageEvent(candidate: Candidate, status: string, usage: Prov
   if (!candidate.connectionId) return;
   await db()`
     INSERT INTO ai_usage_events (
-      connection_id, profile_id, provider, model_id, status,
+      connection_id, profile_id, project_id, provider, model_id, status,
       input_tokens, output_tokens, latency_ms, error_message
     ) VALUES (
-      ${candidate.connectionId}, ${candidate.profileId}, ${candidate.provider}, ${candidate.modelId}, ${status},
+      ${candidate.connectionId}, ${candidate.profileId}, ${candidate.projectId}, ${candidate.provider}, ${candidate.modelId}, ${status},
       ${usage?.inputTokens || 0}, ${usage?.outputTokens || 0}, ${Math.max(0, Math.floor(latencyMs))}, ${error?.slice(0, 800) || null}
     )
   `;
@@ -474,11 +477,12 @@ async function runCandidate(candidate: Candidate, prompt: string, deadline: numb
   }
 }
 
-function createLegacyGeminiCandidate(): Candidate | null {
+function createLegacyGeminiCandidate(projectId = "content-engine"): Candidate | null {
   const apiKey = config.geminiApiKey;
   if (!apiKey) return null;
   return {
     profileId: null,
+    projectId,
     profileName: "Gemini (environment)",
     connectionId: null,
     connectionName: "Gemini (environment)",
@@ -494,21 +498,22 @@ function createLegacyGeminiCandidate(): Candidate | null {
   };
 }
 
-export async function isAiConfigured(): Promise<boolean> {
-  const loaded = await loadCandidates();
+export async function isAiConfigured(projectId = "content-engine"): Promise<boolean> {
+  const loaded = await loadCandidates(undefined, projectId);
   if (loaded.configuredProfiles > 0) return loaded.candidates.length > 0;
-  return Boolean(createLegacyGeminiCandidate());
+  return projectId === "content-engine" && Boolean(createLegacyGeminiCandidate(projectId));
 }
 
 async function generateWithCandidates(
   input: { title: string; excerpt: string; link: string },
-  onlyProfileId?: string
+  onlyProfileId?: string,
+  projectId = "content-engine"
 ): Promise<{ result: ProviderResult; candidate: Candidate }> {
-  const loaded = await loadCandidates(onlyProfileId);
+  const loaded = await loadCandidates(onlyProfileId, projectId);
   let candidates = loaded.candidates;
 
   if (!onlyProfileId && loaded.configuredProfiles === 0) {
-    const legacy = createLegacyGeminiCandidate();
+    const legacy = projectId === "content-engine" ? createLegacyGeminiCandidate(projectId) : null;
     candidates = legacy ? [legacy] : [];
   }
 
@@ -541,23 +546,23 @@ export async function createPersianDraft(input: {
   title: string;
   excerpt: string;
   link: string;
-}): Promise<Draft> {
-  const loaded = await loadCandidates();
-  if (loaded.configuredProfiles === 0 && !config.geminiApiKey) return originalDraft(input);
+}, projectId = "content-engine"): Promise<Draft> {
+  const loaded = await loadCandidates(undefined, projectId);
+  if (loaded.configuredProfiles === 0 && (projectId !== "content-engine" || !config.geminiApiKey)) return originalDraft(input);
   if (loaded.configuredProfiles > 0 && loaded.candidates.length === 0) return originalDraft(input);
 
-  const generated = await generateWithCandidates(input);
+  const generated = await generateWithCandidates(input, undefined, projectId);
   // `gemini` remains the legacy database marker for all AI-generated drafts so
   // existing Telegram and dashboard views continue to recognize AI output.
   return { title: generated.result.title, body: generated.result.summary, mode: "gemini" };
 }
 
-export async function testProfile(profileId: string): Promise<{ title: string; summary: string; provider: Provider; model: string }> {
+export async function testProfile(profileId: string, projectId = "content-engine"): Promise<{ title: string; summary: string; provider: Provider; model: string }> {
   const generated = await generateWithCandidates({
     title: "Example game studio announces a new release date",
     excerpt: "The studio said the game will launch on PC later this year. It did not provide an exact date in the announcement.",
     link: "https://example.com/news"
-  }, profileId);
+  }, profileId, projectId);
   return {
     title: generated.result.title,
     summary: generated.result.summary,

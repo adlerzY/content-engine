@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
-import { authorizeAdmin } from "@/lib/access";
+import { authorizeProject, projectIdFromRequest } from "@/lib/workspaces";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
 import { encryptSecret, encryptionReady, keyHint } from "@/lib/secret-box";
 import { testProfile } from "@/lib/ai";
@@ -51,7 +51,7 @@ async function safeBaseUrl(value: unknown): Promise<string | null> {
   return safe.toString().replace(/\/$/, "");
 }
 
-async function loadSnapshot() {
+async function loadSnapshot(projectId: string) {
   const [connections, profiles, events] = await Promise.all([
     db()`
       SELECT c.id, c.name, c.provider, c.base_url, c.key_hint, c.enabled,
@@ -61,7 +61,8 @@ async function loadSnapshot() {
              c.created_at, c.updated_at,
              COUNT(p.id)::int AS profile_count
       FROM ai_connections AS c
-      LEFT JOIN ai_profiles AS p ON p.connection_id = c.id
+      LEFT JOIN ai_profiles AS p ON p.connection_id = c.id AND p.project_id = ${projectId}
+      WHERE c.project_id = ${projectId}
       GROUP BY c.id
       ORDER BY c.created_at ASC
     `,
@@ -70,13 +71,15 @@ async function loadSnapshot() {
              c.provider, p.model_id, p.temperature, p.max_output_tokens,
              p.timeout_seconds, p.priority, p.enabled, p.created_at, p.updated_at
       FROM ai_profiles AS p
-      INNER JOIN ai_connections AS c ON c.id = p.connection_id
+      INNER JOIN ai_connections AS c ON c.id = p.connection_id AND c.project_id = ${projectId}
+      WHERE p.project_id = ${projectId}
       ORDER BY p.priority ASC, p.created_at ASC
     `,
     db()`
       SELECT id, connection_id, profile_id, provider, model_id, status,
              input_tokens, output_tokens, latency_ms, error_message, created_at
       FROM ai_usage_events
+      WHERE project_id = ${projectId}
       ORDER BY created_at DESC
       LIMIT 30
     `
@@ -85,9 +88,10 @@ async function loadSnapshot() {
 }
 
 export async function GET(request: Request) {
-  if (!(await authorizeAdmin(request, "models.manage"))) return unauthorized();
+  const projectId = projectIdFromRequest(request);
+  if (!(await authorizeProject(request, "models.manage", projectId))) return unauthorized();
   try {
-    return Response.json({ ok: true, ...(await loadSnapshot()), encryptionReady: encryptionReady() }, {
+    return Response.json({ ok: true, ...(await loadSnapshot(projectId)), encryptionReady: encryptionReady() }, {
       headers: { "Cache-Control": "no-store" }
     });
   } catch (error) {
@@ -97,7 +101,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!(await authorizeAdmin(request, "models.manage"))) return unauthorized();
+  const projectId = projectIdFromRequest(request);
+  if (!(await authorizeProject(request, "models.manage", projectId))) return unauthorized();
 
   let payload: Record<string, unknown>;
   try {
@@ -135,7 +140,7 @@ export async function POST(request: Request) {
       }
 
       const existingRows = await sql`
-        SELECT id, provider, api_key_encrypted FROM ai_connections WHERE id = ${connectionId} LIMIT 1
+        SELECT id, provider, api_key_encrypted FROM ai_connections WHERE id = ${connectionId} AND project_id = ${projectId} LIMIT 1
       ` as unknown as Array<{ id: string; provider: Provider; api_key_encrypted: string }>;
       const existing = existingRows[0];
       if (!existing && !apiKey) {
@@ -154,10 +159,10 @@ export async function POST(request: Request) {
 
       await sql`
         INSERT INTO ai_connections (
-          id, name, provider, base_url, api_key_encrypted, key_hint, enabled,
+          id, project_id, name, provider, base_url, api_key_encrypted, key_hint, enabled,
           daily_request_limit, daily_token_limit, updated_at
         ) VALUES (
-          ${connectionId}, ${name}, ${provider}, ${baseUrl}, ${encryptedKey},
+          ${connectionId}, ${projectId}, ${name}, ${provider}, ${baseUrl}, ${encryptedKey},
           ${hint ?? "••••"}, ${enabled}, ${dailyRequestLimit}, ${dailyTokenLimit}, NOW()
         )
         ON CONFLICT (id) DO UPDATE SET
@@ -172,6 +177,7 @@ export async function POST(request: Request) {
           exhausted_until = NULL,
           last_error = NULL,
           updated_at = NOW()
+        WHERE ai_connections.project_id = EXCLUDED.project_id
       `;
 
       return Response.json({ ok: true, connectionId }, { headers: { "Cache-Control": "no-store" } });
@@ -180,7 +186,7 @@ export async function POST(request: Request) {
     if (action === "delete_connection") {
       const connectionId = text(payload.connectionId, 80);
       if (!connectionId) return Response.json({ ok: false, error: "شناسه اتصال معتبر نیست." }, { status: 400 });
-      const rows = await sql`DELETE FROM ai_connections WHERE id = ${connectionId} RETURNING id`;
+      const rows = await sql`DELETE FROM ai_connections WHERE id = ${connectionId} AND project_id = ${projectId} RETURNING id`;
       if (!rows.length) return Response.json({ ok: false, error: "اتصال پیدا نشد." }, { status: 404 });
       return Response.json({ ok: true, deleted: true });
     }
@@ -201,15 +207,15 @@ export async function POST(request: Request) {
         return Response.json({ ok: false, error: "مقادیر پروفایل مدل معتبر نیستند." }, { status: 400 });
       }
 
-      const connectionRows = await sql`SELECT id FROM ai_connections WHERE id = ${connectionId} LIMIT 1`;
+      const connectionRows = await sql`SELECT id FROM ai_connections WHERE id = ${connectionId} AND project_id = ${projectId} LIMIT 1`;
       if (!connectionRows.length) return Response.json({ ok: false, error: "اتصال انتخاب‌شده وجود ندارد." }, { status: 404 });
 
       await sql`
         INSERT INTO ai_profiles (
-          id, name, task, connection_id, model_id, temperature,
+          id, project_id, name, task, connection_id, model_id, temperature,
           max_output_tokens, timeout_seconds, priority, enabled, updated_at
         ) VALUES (
-          ${profileId}, ${name}, 'news_draft', ${connectionId}, ${modelId}, ${temperature},
+          ${profileId}, ${projectId}, ${name}, 'news_draft', ${connectionId}, ${modelId}, ${temperature},
           ${maxOutputTokens}, ${timeoutSeconds}, ${priority}, ${enabled}, NOW()
         )
         ON CONFLICT (id) DO UPDATE SET
@@ -222,6 +228,7 @@ export async function POST(request: Request) {
           priority = EXCLUDED.priority,
           enabled = EXCLUDED.enabled,
           updated_at = NOW()
+        WHERE ai_profiles.project_id = EXCLUDED.project_id
       `;
       return Response.json({ ok: true, profileId }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -233,7 +240,7 @@ export async function POST(request: Request) {
       }
       const rows = await sql`
         UPDATE ai_profiles SET enabled = ${payload.enabled}, updated_at = NOW()
-        WHERE id = ${profileId} RETURNING id
+        WHERE id = ${profileId} AND project_id = ${projectId} RETURNING id
       `;
       if (!rows.length) return Response.json({ ok: false, error: "پروفایل پیدا نشد." }, { status: 404 });
       return Response.json({ ok: true });
@@ -242,7 +249,7 @@ export async function POST(request: Request) {
     if (action === "delete_profile") {
       const profileId = text(payload.profileId, 80);
       if (!profileId) return Response.json({ ok: false, error: "شناسه پروفایل معتبر نیست." }, { status: 400 });
-      const rows = await sql`DELETE FROM ai_profiles WHERE id = ${profileId} RETURNING id`;
+      const rows = await sql`DELETE FROM ai_profiles WHERE id = ${profileId} AND project_id = ${projectId} RETURNING id`;
       if (!rows.length) return Response.json({ ok: false, error: "پروفایل پیدا نشد." }, { status: 404 });
       return Response.json({ ok: true, deleted: true });
     }
@@ -250,7 +257,7 @@ export async function POST(request: Request) {
     if (action === "test_profile") {
       const profileId = text(payload.profileId, 80);
       if (!profileId) return Response.json({ ok: false, error: "شناسه پروفایل معتبر نیست." }, { status: 400 });
-      const result = await testProfile(profileId);
+      const result = await testProfile(profileId, projectId);
       return Response.json({ ok: true, result }, { headers: { "Cache-Control": "no-store" } });
     }
 

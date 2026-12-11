@@ -9,12 +9,10 @@ import type { IconName } from "@/components/icons";
 
 export type Tone = "neutral" | "ok" | "warn" | "err" | "info";
 
-const NAV: { href: string; label: string; icon: IconName }[] = [
-  { href: "/projects/content-engine", label: "نمای کلی پروژه", icon: "grid" },
-  { href: "/desk", label: "صف خبرها", icon: "news" },
-  { href: "/desk/sources", label: "منابع خبری", icon: "rss" },
-  { href: "/desk/models", label: "مدل‌های AI", icon: "cpu" },
-  { href: "/desk/control", label: "مقصدها و قوانین", icon: "sliders" }
+const NAV: { path: string; label: string; icon: IconName }[] = [
+  { path: "", label: "نمای کلی پروژه", icon: "grid" },
+  { path: "/sources", label: "منابع خبری", icon: "rss" },
+  { path: "/models", label: "مدل‌های AI", icon: "cpu" }
 ];
 
 export function Shell({ title, actions, flush, busy, barHidden, children }: {
@@ -26,6 +24,8 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
   children: ReactNode;
 }) {
   const pathname = usePathname() ?? "";
+  const projectMatch = pathname.match(/^\/projects\/([^/]+)/);
+  const projectId = projectMatch ? decodeURIComponent(projectMatch[1]) : "content-engine";
   const [open, setOpen] = useState(false);
 
   useEffect(() => { setOpen(false); }, [pathname]);
@@ -37,25 +37,29 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  const isActive = (href: string) => (href === "/projects/content-engine" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`));
+  const projectHref = (path: string) => `/projects/${encodeURIComponent(projectId)}${path}`;
+  const isActive = (href: string, exact = false) => exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
 
   return (
     <div className="ce-app" data-nav={open ? "open" : "closed"} data-bar={barHidden ? "hidden" : "shown"}>
       {busy && <div className="ce-progress" aria-hidden="true" />}
 
       <aside className="ce-side" aria-label="ناوبری">
-        <Link href="/projects/content-engine" className="ce-brand">
+        <Link href={projectHref("")} className="ce-brand">
           <span className="ce-logo">CE</span>
-          <span className="ce-brand-name"><b>Gaming &amp; Tech News</b><span>Project Workspace</span></span>
+          <span className="ce-brand-name"><b>Project Workspace</b><span>Content Engine</span></span>
         </Link>
         <nav className="ce-nav">
           <span className="ce-nav-label">WORKSPACE</span>
-          {NAV.map((item) => (
-            <Link key={item.href} href={item.href} aria-current={isActive(item.href) ? "page" : undefined}>
-              <Icon name={item.icon} size={16} />
-              {item.label}
-            </Link>
-          ))}
+          {NAV.filter((item) => item.path !== "/sources" || projectId === "content-engine").map((item) => {
+            const href = projectHref(item.path);
+            return (
+              <Link key={item.path} href={href} aria-current={isActive(href, item.path === "") ? "page" : undefined}>
+                <Icon name={item.icon} size={16} />
+                {item.label}
+              </Link>
+            );
+          })}
         </nav>
         <div className="ce-side-foot">
           <Link href="/">
@@ -75,7 +79,7 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
           <nav className="ce-crumbs" aria-label="مسیر">
             <Link href="/" className="ce-crumb-hide">Projects</Link>
             <i className="ce-crumb-hide">/</i>
-            <Link href="/projects/content-engine" className="ce-crumb-hide">Gaming &amp; Tech News</Link>
+            <Link href={projectHref("")} className="ce-crumb-hide">Project</Link>
             <i className="ce-crumb-hide">/</i>
             <b>{title}</b>
           </nav>
