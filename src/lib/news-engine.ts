@@ -9,6 +9,7 @@ import { escapeHtml, telegramRequest } from "@/lib/telegram";
 import { createPersianDraft } from "@/lib/ai";
 import { resolveSafeFeedUrl, type PublicFeedAddress } from "@/lib/feed-security";
 import type { FeedArticle } from "@/lib/types";
+import { dispatchDeliveries, enqueueArticle, resolveRouting } from "@/lib/publisher";
 
 type NewsSource = {
   id: string;
@@ -626,6 +627,15 @@ export async function runNewsTick(): Promise<{
         throw error;
       }
     }
+        const dispatched = await dispatchDeliveries({ max: 1 });
+    if (dispatched.sent + dispatched.failed > 0) {
+      return {
+        status: "completed", sources: [], processed: dispatched.sent > 0,
+        processingFailed: dispatched.failed > 0,
+        queueHasMore: dispatched.more || await hasDueQueueItem(),
+        maintenance: null
+      };
+    }
 
     // Keep each invocation to one external operation. The queue is drained
     // first; source ingestion is handled on a later tick. This keeps the HTTP
@@ -782,6 +792,19 @@ export async function processNextNewsArticle(): Promise<{ processed: boolean; ha
     }
 
     stage = "telegram";
+        const routing = await resolveRouting(article.origin_source_id);
+    if (routing.auto && routing.destinationIds.length > 0) {
+      await enqueueArticle(article.id, "auto", ["review_sending"]);
+      await sql`
+        UPDATE automation_runs SET drafted_count = drafted_count + 1
+        WHERE id = (
+          SELECT id FROM automation_runs
+          WHERE source_id = ${article.origin_source_id}
+          ORDER BY started_at DESC LIMIT 1
+        )
+      `;
+      return { processed: true, hasMore: await hasDueQueueItem(), failed: false, title: article.source_title };
+    }
     const preview = await sendSourceReviewMessage(article.id, article.origin_source_name || "منبع خبری", {
       title, body, link: article.link, aiMode: mode
     });

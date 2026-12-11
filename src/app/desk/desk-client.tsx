@@ -68,7 +68,7 @@ type View = "list" | "detail";
 const BG = "#0d0e11";
 const NARROW_QUERY = "(max-width: 859px)";
 const EMPTY_STATS: Stats = { pending: 0, published: 0, rejected: 0, attention: 0 };
-const PENDING_GROUP = ["discovered", "pending_review", "processing_failed", "review_sending", "processing"];
+const PENDING_GROUP = ["discovered", "pending_review", "processing_failed", "review_sending", "processing", "scheduled"];
 const ARCHIVE_GROUP = ["rejected", "superseded", "filtered"];
 const RUN_DOT: Record<string, string> = { completed: "published", failed: "processing_failed", running: "processing" };
 
@@ -94,6 +94,7 @@ function formatDate(value: string | null | undefined): string {
 function statusLabel(status: string): string {
   const labels: Record<string, string> = {
     discovered: "در صف پردازش",
+    scheduled: "در صف انتشار",
     pending_review: "در انتظار بررسی",
     published: "منتشر شده",
     rejected: "رد شده",
@@ -353,8 +354,9 @@ export function DeskClient() {
     setArticles((current) => current.map((item) => item.id === article.id ? { ...article, source_name: article.source_name || item.source_name } : item));
 
     if (action === "publish") {
-      setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), published: current.published + 1 }));
-      setNotice("خبر با موفقیت در کانال منتشر شد.");
+      const done = article.status === "published";
+      setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), published: done ? current.published + 1 : current.published }));
+      setNotice(done ? "خبر با موفقیت در کانال منتشر شد." : "خبر در صف انتشار قرار گرفت و طبق محدودیت مقصدها ارسال می‌شود.");
     } else if (action === "reject") {
       setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), rejected: current.rejected + 1 }));
       setNotice("خبر به بایگانی منتقل شد.");
@@ -459,6 +461,7 @@ export function DeskClient() {
             <p className="desk-kicker">Content Engine</p>
             <a className="desk-kicker" href="/desk/sources">مدیریت منابع خبری</a>
             <a className="desk-kicker" href="/desk/models">مدیریت مدل‌های AI</a>
+            <a className="desk-kicker" href="/desk/control">مقصدها، قوانین و مدیران</a>
             <h1>اتاق خبر</h1>
             <p className="desk-meta">
               {latestRun && <i className="desk-dot" data-status={RUN_DOT[latestRun.status] || "processing"} />}

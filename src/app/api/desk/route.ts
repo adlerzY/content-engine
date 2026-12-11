@@ -8,6 +8,8 @@ import {
   sendReviewMessage
 } from "@/lib/telegram";
 import { isAuthorizedTelegramAdmin } from "@/lib/telegram-webapp-auth";
+import { authorizeAdmin, hasPermission } from "@/lib/access";
+import { dispatchDeliveries, enqueueArticle } from "@/lib/publisher";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,8 +107,7 @@ async function updatePrivateReviewStatus(
 }
 
 export async function GET(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
-
+  if (!(await authorizeAdmin(request, "queue.view"))) return unauthorized();
   try {
     const rows = await db()`
       SELECT
@@ -196,8 +197,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
-
+  const admin = await authorizeAdmin(request, "queue.edit");
+  if (!admin) return unauthorized();
   let payload: { action?: unknown; articleId?: unknown; title?: unknown; body?: unknown };
   try {
     payload = await request.json() as typeof payload;
@@ -214,6 +215,9 @@ export async function POST(request: Request) {
   }
 
   const id = payload.articleId;
+    if (["publish", "reject", "restore"].includes(action) && !hasPermission(admin.role, "queue.publish")) {
+    return Response.json({ ok: false, error: "دسترسی کافی برای این عملیات ندارید." }, { status: 403 });
+  }
   const sql = db();
 
   try {
@@ -386,47 +390,27 @@ export async function POST(request: Request) {
     const claimed = claimedRows[0];
     if (!claimed) return Response.json({ ok: false, error: "این خبر قبلاً تعیین تکلیف شده است." }, { status: 409 });
 
-    let published: { message_id: number; chat: { id: number } };
     try {
-      published = await sendChannelPost({
-        title: claimed.draft_title || claimed.source_title,
-        body: claimed.draft_body || "",
-        link: claimed.link
-      });
+      await enqueueArticle(id, "manual", ["publishing"]);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "Telegram publishing failed";
+      const reason = error instanceof Error ? error.message : "Queueing failed";
       await sql`
         UPDATE articles
         SET status = 'pending_review', error_message = ${reason}, updated_at = NOW()
         WHERE id = ${id} AND status = 'publishing'
       `;
-      return Response.json({ ok: false, error: `ارسال به کانال ناموفق بود: ${reason}` }, { status: 502 });
+      return Response.json({ ok: false, error: `ثبت در صف انتشار ناموفق بود: ${reason}` }, { status: 502 });
     }
 
-    const publishedRows = await sql`
-      UPDATE articles
-      SET status = 'published', published_chat_id = ${String(published.chat.id)},
-          published_message_id = ${published.message_id}, published_at_actual = NOW(),
-          error_message = NULL, updated_at = NOW()
-      WHERE id = ${id} AND status = 'publishing'
-      RETURNING id, link, source_title, source_excerpt, published_at, status,
-                draft_title, draft_body, ai_mode, error_message,
-                created_at, updated_at, published_at_actual
-    ` as unknown as DeskArticle[];
-
-    if (!publishedRows[0]) {
-      // Do not retry publication automatically: Telegram has already accepted the post.
-      return Response.json({ ok: false, error: "پست در تلگرام ارسال شد، اما ثبت وضعیت در دیتابیس کامل نشد. برای جلوگیری از انتشار تکراری، دوباره دکمه را نزن." }, { status: 500 });
+    try {
+      await dispatchDeliveries({ articleId: id, max: 5 });
+    } catch (error) {
+      console.error("Immediate dispatch failed:", error instanceof Error ? error.message : error);
     }
 
-    await updatePrivateReviewStatus({
-      ...claimed,
-      draft_title: claimed.draft_title,
-      source_title: claimed.source_title,
-      status: "published"
-    });
-
-    return Response.json({ ok: true, action, article: publishedRows[0] }, { headers: { "Cache-Control": "no-store" } });
+    const latest = await getArticle(id);
+    if (!latest) return Response.json({ ok: false, error: "خبر پس از ثبت در صف پیدا نشد." }, { status: 500 });
+    return Response.json({ ok: true, action, article: latest }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "News desk action failed";
     console.error("News desk action failed:", message);

@@ -10,7 +10,8 @@ const projects = [
     links: [
       { label: "میز خبر", href: "/desk" },
       { label: "منابع خبری", href: "/desk/sources" },
-      { label: "مدل‌های AI", href: "/desk/models" }
+      { label: "مدل‌های AI", href: "/desk/models" },
+      { label: "مقصدها و دسترسی‌ها", href: "/desk/control" }
     ]
   }
 ];
