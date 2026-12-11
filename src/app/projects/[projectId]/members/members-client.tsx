@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "@/components/icons";
-import { Gate, Modal, Toast, useConfirm } from "@/components/ui";
+import { Gate, Modal, Shell, Toast, useConfirm } from "@/components/ui";
 import { useTelegram } from "@/lib/use-telegram";
 import "@/app/workspace/workspace.css";
 
@@ -124,11 +124,10 @@ export function MembersClient({ projectId }: { projectId: string }) {
   if (loading) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
 
   return (
-    <main className="ws-members-page" dir="rtl">
-      <header className="ws-simple-topbar"><Link href={`/projects/${projectId}`}><Icon name="forward" size={14}/> بازگشت به پروژه</Link><span>PROJECT / MEMBERS</span></header>
+    <Shell title="اعضای پروژه">
       <div className="ws-members-main">
         <div className="ws-project-title-row">
-          <div><div className="ws-eyebrow">PROJECT ACCESS</div><h1>اعضا و دسترسی‌ها</h1><p>{project?.name || "پروژه"} · دسترسی‌ها فقط برای همین پروژه اعمال می‌شوند.</p></div>
+          <div><div className="ws-eyebrow">دسترسی پروژه</div><h1>اعضا و دسترسی‌ها</h1><p>{project?.name || "پروژه"} · دسترسی‌ها فقط برای همین پروژه اعمال می‌شوند.</p></div>
         </div>
         {error && <div className="ws-error" role="alert"><Icon name="alert" size={14}/>{error}<button onClick={() => void load()}>تلاش مجدد</button></div>}
         <section className="ws-project-panel">
@@ -140,7 +139,7 @@ export function MembersClient({ projectId }: { projectId: string }) {
                 <span className="ws-member-role">{roles.find((item) => item.id === member.role)?.name || member.role}</span>
                 <span className={`ws-member-state${member.enabled ? " is-on" : ""}`}>{member.enabled ? "فعال" : "غیرفعال"}</span>
                 {canManage && member.role !== "owner" && <div className="ws-member-actions"><button type="button" onClick={() => startEdit(member)}>ویرایش</button><button type="button" className="is-danger" disabled={busy} onClick={() => void removeMember(member)}>حذف</button></div>}
-                {member.role === "owner" && <span className="ws-owner-tag">Project Owner</span>}
+                {member.role === "owner" && <span className="ws-owner-tag">مالک پروژه</span>}
               </div>
             ))}
           </div>}
@@ -162,6 +161,6 @@ export function MembersClient({ projectId }: { projectId: string }) {
       </div>
       {dialog}
       {notice && <Toast tone="ok" message={notice} onClose={() => setNotice("")}/>}
-    </main>
+    </Shell>
   );
 }

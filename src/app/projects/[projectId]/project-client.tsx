@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
-import { Gate, Toast } from "@/components/ui";
+import { Gate, Shell, Toast } from "@/components/ui";
 import { useTelegram } from "@/lib/use-telegram";
 import "@/app/workspace/workspace.css";
 
@@ -26,14 +26,13 @@ type Project = {
 type Access = { id: number; projectId: string; role: string; displayName: string; workspaceRole: string | null };
 
 const modules = [
-  { title: "Overview", description: "وضعیت کلی فرایند و عملیات اخیر", icon: "grid", href: "", active: true },
-  { title: "Sources", description: "منابع دریافت خبر و زمان‌بندی آن‌ها", icon: "rss", href: "/sources", active: true },
-  { title: "News Queue", description: "بررسی و مدیریت پیش‌نویس‌ها", icon: "news", href: "/queue", active: true },
-  { title: "AI Studio", description: "اتصال‌ها و پروفایل‌های پردازش", icon: "cpu", href: "/models", active: true },
-  { title: "Destinations & Rules", description: "مقصدها و مسیرهای انتشار", icon: "send", href: "/control", active: true },
-  { title: "Scheduler", description: "زمان‌بندی دریافت و انتشار", icon: "sliders", href: "/scheduler", active: true },
-  { title: "Media Library", description: "فایل‌ها و دارایی‌های پروژه", icon: "archive", href: "/media", active: true },
-  { title: "Activity & Logs", description: "تاریخچه عملیات و رویدادها", icon: "archive", href: "/activity", active: true }
+  { title: "منابع خبری", description: "منابع دریافت خبر و زمان‌بندی آن‌ها", icon: "rss", href: "/sources", active: true },
+  { title: "صف خبر", description: "بررسی و مدیریت پیش‌نویس‌ها", icon: "news", href: "/queue", active: true },
+  { title: "استودیو هوش مصنوعی", description: "اتصال‌ها و پروفایل‌های پردازش", icon: "cpu", href: "/models", active: true },
+  { title: "مقصدها و قوانین", description: "مقصدها و مسیرهای انتشار", icon: "send", href: "/control", active: true },
+  { title: "زمان‌بندی", description: "زمان‌بندی دریافت و انتشار", icon: "sliders", href: "/scheduler", active: true },
+  { title: "کتابخانه رسانه", description: "فایل‌ها و دارایی‌های پروژه", icon: "archive", href: "/media", active: true },
+  { title: "فعالیت و گزارش‌ها", description: "تاریخچه عملیات و رویدادها", icon: "archive", href: "/activity", active: true }
 ] as const;
 
 const steps = [
@@ -113,87 +112,80 @@ export function ProjectClient({ projectId }: { projectId: string }) {
 
   if (telegramStatus === "outside") return <Gate />;
   if (loading) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
-  if (!project) return <main className="ws-project-missing" dir="rtl"><b>پروژه در دسترس نیست</b><p>{error || "این پروژه وجود ندارد یا دسترسی آن برای حساب تو فعال نیست."}</p><Link href="/">بازگشت به Projects</Link></main>;
+  if (!project) return <main className="ws-project-missing" dir="rtl"><b>پروژه در دسترس نیست</b><p>{error || "این پروژه وجود ندارد یا دسترسی آن برای حساب تو فعال نیست."}</p><Link href="/">بازگشت به پروژه‌ها</Link></main>;
 
   const isManager = access?.role === "owner" || access?.role === "administrator";
   const currentStep = Math.max(0, steps.findIndex((step) => step.id === project.setup_step));
 
   return (
-    <main className="ws-project-page" dir="rtl">
-      <aside className="ws-project-side">
-        <div className="ws-project-side-head">
-          <span className="ws-brand-mark"><Icon name={projectIcon(project.icon)} size={16}/></span>
-          <span className="ws-project-name"><b>{project.name}</b><small>PROJECT WORKSPACE</small></span>
-        </div>
-        <nav className="ws-project-nav">
-          <small>PROJECT</small>
-          <Link href={`/projects/${project.id}`} aria-current="page"><Icon name="grid" size={15}/>Overview</Link>
-          {modules.filter((item) => item.title !== "Overview").map((item) => (
-            item.active ? <Link href={`/projects/${project.id}${item.href}`} key={item.title}><Icon name={item.icon} size={15}/>{item.title}</Link> : <button type="button" key={item.title} disabled><Icon name={item.icon} size={15}/>{item.title}<span>بعداً</span></button>
-          ))}
-          <small>PROJECT MANAGEMENT</small>
-          <Link href={`/projects/${project.id}/members`}><Icon name="users" size={15}/>Members</Link>
-          {isManager && <Link href={`/projects/${project.id}/settings`}><Icon name="sliders" size={15}/>Project Settings</Link>}
-        </nav>
-        <div className="ws-project-side-foot">
-          <Link href="/"><Icon name="grid" size={14}/>تمام پروژه‌ها</Link>
-          {access?.workspaceRole && ["owner", "administrator"].includes(access.workspaceRole) && <Link href="/workspace/settings"><Icon name="sliders" size={14}/>Workspace Settings</Link>}
-        </div>
-      </aside>
-
-      <section className="ws-project-main">
-        <header className="ws-project-topbar">
-          <div className="ws-project-crumb"><Link href="/">Projects</Link><span>/</span><b>{project.name}</b><span>/</span><span>Overview</span></div>
-          <div className="ws-project-top-actions"><span className={`ws-status ws-status-${project.status}`}><i/>{statusText(project.status)}</span>{isManager && <Link href={`/projects/${project.id}/members`}><Icon name="users" size={14}/>اعضای پروژه</Link>}</div>
-        </header>
-
-        <div className="ws-project-body">
-          {error && <div className="ws-error" role="alert"><Icon name="alert" size={14}/>{error}<button onClick={() => void load()}>تلاش مجدد</button></div>}
-          <div className="ws-project-title-row">
-            <div><div className="ws-eyebrow">PROJECT OVERVIEW</div><h1>{project.name}</h1><p>{project.description || "فضای کاری مستقل برای مدیریت یک فرایند."}</p></div>
-            <div className="ws-project-actions">{isManager && <Link href={`/projects/${project.id}/settings`}><Icon name="sliders" size={14}/>Settings</Link>}<Link href={`/projects/${project.id}/members`}><Icon name="users" size={14}/>Members</Link><Link href="/"><Icon name="forward" size={14}/>Projects</Link></div>
+    <Shell
+      title="نمای کلی پروژه"
+      actions={
+        <span className={`ws-status ws-status-${project.status}`}><i />{statusText(project.status)}</span>
+      }
+    >
+      <div className="ws-project-body">
+        {error && <div className="ws-error" role="alert"><Icon name="alert" size={14}/>{error}<button onClick={() => void load()}>تلاش مجدد</button></div>}
+        <div className="ws-project-title-row">
+          <div>
+            <div className="ws-eyebrow">نمای کلی پروژه</div>
+            <h1>{project.name}</h1>
+            <p>{project.description || "فضای کاری مستقل برای مدیریت یک فرایند خبری."}</p>
           </div>
-
-          <div className="ws-project-stats">
-            <div className="ws-project-stat"><small>وضعیت پروژه</small><b className="ws-stat-text">{statusText(project.status)}</b></div>
-            <div className="ws-project-stat"><small>اعضای فعال</small><b>{Number(project.member_count || 0).toLocaleString("fa-IR")}</b></div>
-            <div className="ws-project-stat"><small>منابع خبری</small><b>{Number(project.source_count || 0).toLocaleString("fa-IR")}</b></div>
-            <div className="ws-project-stat"><small>در صف بررسی</small><b>{Number(project.pending_count || 0).toLocaleString("fa-IR")}</b></div>
+          <div className="ws-project-actions">
+            {isManager && <Link href={`/projects/${project.id}/settings`}><Icon name="sliders" size={14}/>تنظیمات</Link>}
+            <Link href={`/projects/${project.id}/members`}><Icon name="users" size={14}/>اعضای پروژه</Link>
           </div>
-
-          {project.status !== "setup" ? (
-            <section className="ws-project-panel">
-              <div className="ws-panel-head"><div><h2>فضای کاری پروژه</h2><p>منابع، صف خبر، اتصال‌های AI، مقصدها، قوانین انتشار و زمان‌بندی همگی در محدوده همین پروژه کار می‌کنند.</p></div><span className="ws-live-dot">LIVE</span></div>
-              <div className="ws-module-grid">
-                {modules.filter((item) => item.title !== "Overview").map((item) => (
-                  item.active ? <Link href={`/projects/${project.id}${item.href}`} className="ws-module-card" key={item.title}><span><Icon name={item.icon} size={16}/></span><div><b>{item.title}</b><small>{item.description}</small></div><Icon name="forward" size={13}/></Link> : <div className="ws-module-card is-disabled" key={item.title}><span><Icon name={item.icon} size={16}/></span><div><b>{item.title}</b><small>{item.description}</small></div><small>به‌زودی</small></div>
-                ))}
-              </div>
-            </section>
-          ) : (
-            <section className="ws-project-panel">
-              <div className="ws-panel-head"><div><h2>راه‌اندازی پروژه</h2><p>مراحل راه‌اندازی این فرایند به‌صورت مستقل ذخیره می‌شوند. تا زمان تکمیل اتصال‌های اختصاصی، عملیات اجرایی این پروژه فعال نمی‌شود.</p></div><span className="ws-setup-counter">{currentStep + 1} / {steps.length}</span></div>
-              <div className="ws-setup-progress"><i style={{ width: `${((currentStep + 1) / steps.length) * 100}%` }}/></div>
-              <div className="ws-setup-list">
-                {steps.map((step, index) => {
-                  const selected = index === currentStep;
-                  const completed = false;
-                  const available = step.id === "identity" || step.id === "ai" || step.id === "team" || step.id === "sources" || step.id === "destinations" || step.id === "review";
-                  return (
-                    <div className={`ws-setup-item${selected ? " is-current" : ""}${completed ? " is-done" : ""}${!available ? " is-locked" : ""}`} key={step.id}>
-                      <span>{completed ? <Icon name="check" size={13}/> : index + 1}</span>
-                      <div><b>{step.title}</b><small>{step.description}</small></div>
-                      {step.id === "team" ? <Link href={`/projects/${project.id}/members`}>مدیریت اعضا</Link> : step.id === "sources" ? <Link href={`/projects/${project.id}/sources`}>تنظیم منابع</Link> : step.id === "destinations" ? <Link href={`/projects/${project.id}/control`}>مقصدها و قوانین</Link> : step.id === "review" ? <Link href={`/projects/${project.id}/settings`}>مرور و فعال‌سازی</Link> : step.id === "ai" ? <Link href={`/projects/${project.id}/models`}>تنظیم مدل‌ها</Link> : selected && step.id === "identity" && isManager ? <button type="button" disabled={stepBusy} onClick={() => void saveStep("sources")}>{stepBusy ? "ذخیره…" : "شروع راه‌اندازی"}</button> : !available ? <small>در مرحله بعد فعال می‌شود</small> : completed ? <Icon name="check" size={14}/> : null}
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="ws-setup-note">منابع، صف، AI، مقصدها، قوانین و Scheduler اکنون به همین پروژه محدودند. برای شروع دریافت خبر، مقصد بازبینی و حداقل یک مقصد انتشار را در تنظیمات ثبت و پروژه را فعال کن.</p>
-            </section>
-          )}
         </div>
-      </section>
+
+        <div className="ws-project-stats">
+          <div className="ws-project-stat"><small>وضعیت پروژه</small><b className="ws-stat-text">{statusText(project.status)}</b></div>
+          <div className="ws-project-stat"><small>اعضای فعال</small><b>{Number(project.member_count || 0).toLocaleString("fa-IR")}</b></div>
+          <div className="ws-project-stat"><small>منابع خبری</small><b>{Number(project.source_count || 0).toLocaleString("fa-IR")}</b></div>
+          <div className="ws-project-stat"><small>در صف بررسی</small><b>{Number(project.pending_count || 0).toLocaleString("fa-IR")}</b></div>
+        </div>
+
+        {project.status !== "setup" ? (
+          <section className="ws-project-panel">
+            <div className="ws-panel-head"><div><h2>ابزارهای پروژه</h2><p>همه بخش‌ها در محدوده همین پروژه کار می‌کنند.</p></div><span className="ws-live-dot">{project.status === "active" ? "فعال" : "متوقف"}</span></div>
+            <div className="ws-module-grid">
+              {modules.map((item) => (
+                <Link href={`/projects/${project.id}${item.href}`} className="ws-module-card" key={item.title}>
+                  <span><Icon name={item.icon} size={16}/></span>
+                  <div><b>{item.title}</b><small>{item.description}</small></div>
+                  <Icon name="forward" size={13}/>
+                </Link>
+              ))}
+            </div>
+          </section>
+        ) : (
+          <section className="ws-project-panel">
+            <div className="ws-panel-head"><div><h2>راه‌اندازی پروژه</h2><p>مراحل راه‌اندازی این فرایند به‌صورت مستقل ذخیره می‌شوند. تا زمان تکمیل اتصال‌های اختصاصی، عملیات اجرایی این پروژه فعال نمی‌شود.</p></div><span className="ws-setup-counter">{currentStep + 1} / {steps.length}</span></div>
+            <div className="ws-setup-progress"><i style={{ width: `${((currentStep + 1) / steps.length) * 100}%` }}/></div>
+            <div className="ws-setup-list">
+              {steps.map((step, index) => {
+                const selected = index === currentStep;
+                const available = true;
+                return (
+                  <div className={`ws-setup-item${selected ? " is-current" : ""}`} key={step.id}>
+                    <span>{index + 1}</span>
+                    <div><b>{step.title}</b><small>{step.description}</small></div>
+                    {step.id === "team" ? <Link href={`/projects/${project.id}/members`}>مدیریت اعضا</Link>
+                      : step.id === "sources" ? <Link href={`/projects/${project.id}/sources`}>تنظیم منابع</Link>
+                      : step.id === "destinations" ? <Link href={`/projects/${project.id}/control`}>مقصدها و قوانین</Link>
+                      : step.id === "review" ? <Link href={`/projects/${project.id}/settings`}>مرور و فعال‌سازی</Link>
+                      : step.id === "ai" ? <Link href={`/projects/${project.id}/models`}>تنظیم مدل‌ها</Link>
+                      : selected && step.id === "identity" && isManager ? <button type="button" disabled={stepBusy} onClick={() => void saveStep("sources")}>{stepBusy ? "ذخیره…" : "شروع راه‌اندازی"}</button>
+                      : !available ? <small>در مرحله بعد فعال می‌شود</small> : null}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="ws-setup-note">برای فعال‌سازی، منابع خبری، مقصد انتشار و چت بازبینی را تنظیم کن. انتشار خودکار تا زمان فعال‌سازی صریح، خاموش می‌ماند.</p>
+          </section>
+        )}
+      </div>
       {notice && <Toast tone="ok" message={notice} onClose={() => setNotice("")}/>}
-    </main>
+    </Shell>
   );
 }

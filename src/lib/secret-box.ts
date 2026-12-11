@@ -14,8 +14,13 @@ function getKey(): Buffer {
   return createHash("sha256").update(secret, "utf8").digest();
 }
 
+export function encryptionStatus(): { ready: boolean; configured: boolean; validLength: boolean } {
+  const length = process.env.APP_ENCRYPTION_KEY?.trim().length || 0;
+  return { ready: length >= 32, configured: length > 0, validLength: length >= 32 };
+}
+
 export function encryptionReady(): boolean {
-  return (process.env.APP_ENCRYPTION_KEY?.trim().length || 0) >= 32;
+  return encryptionStatus().ready;
 }
 
 export function encryptSecret(plainText: string): string {

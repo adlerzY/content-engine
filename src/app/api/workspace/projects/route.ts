@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     const manager = admin?.role === "owner" || admin?.role === "administrator";
     const projects = manager
       ? await db()`
-          SELECT p.id, p.slug, p.name, p.description, p.kind, p.icon, p.status, p.setup_step,
+          SELECT p.id, p.slug, p.name, p.description, p.kind, p.icon, p.logo_url, p.status, p.setup_step,
                  p.created_at, p.updated_at,
                  (SELECT COUNT(*)::int FROM project_members m WHERE m.project_id = p.id AND m.enabled = TRUE) AS member_count,
                  (SELECT COUNT(*)::int FROM news_sources s WHERE s.project_id = p.id AND s.archived_at IS NULL) AS source_count,
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
           ORDER BY p.updated_at DESC, p.created_at ASC
         `
       : await db()`
-          SELECT p.id, p.slug, p.name, p.description, p.kind, p.icon, p.status, p.setup_step,
+          SELECT p.id, p.slug, p.name, p.description, p.kind, p.icon, p.logo_url, p.status, p.setup_step,
                  p.created_at, p.updated_at, m.role,
                  (SELECT COUNT(*)::int FROM project_members x WHERE x.project_id = p.id AND x.enabled = TRUE) AS member_count,
                  (SELECT COUNT(*)::int FROM news_sources s WHERE s.project_id = p.id AND s.archived_at IS NULL) AS source_count,
@@ -98,7 +98,7 @@ export async function POST(request: Request) {
         VALUES (${id}, ${userId}, ${admin.name || "Owner"}, 'owner', TRUE, ${userId})
       `
     ]);
-    return Response.json({ ok: true, project: { id, slug, name, description, kind, icon, status: "setup", setup_step: "identity" } }, { status: 201, headers: noStore });
+    return Response.json({ ok: true, project: { id, slug, name, description, kind, icon, logo_url: null, status: "setup", setup_step: "identity" } }, { status: 201, headers: noStore });
   } catch (error) {
     console.error("Workspace project creation failed:", error instanceof Error ? error.message : error);
     return fail("ساخت پروژه انجام نشد.", 500);

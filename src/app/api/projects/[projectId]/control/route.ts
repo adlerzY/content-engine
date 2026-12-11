@@ -55,9 +55,9 @@ function requiredPermission(action: string): Permission | null {
 
 export async function GET(request: Request, context: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await context.params;
-  const access = await authorizeProject(request, "queue.view", projectId);
-  if (!access) return fail("Unauthorized", 401);
   try {
+    const access = await authorizeProject(request, "queue.view", projectId);
+    if (!access) return fail("Unauthorized", 401);
     await ensureDefaultDestination(projectId);
     const sql = db();
     const [destinations, rules, sources, deliveries, activity, projectRows] = await Promise.all([
@@ -115,8 +115,14 @@ export async function GET(request: Request, context: { params: Promise<{ project
       }
     }, { headers: NO_STORE });
   } catch (error) {
-    console.error("Project control snapshot failed:", error instanceof Error ? error.message : error);
-    return fail("بارگذاری مقصدها و قوانین پروژه انجام نشد.", 500);
+    const detail = error instanceof Error ? error.message : "Unknown database error";
+    console.error("Project control snapshot failed:", { projectId, detail });
+    return Response.json({
+      ok: false,
+      code: "PROJECT_CONTROL_LOAD_FAILED",
+      error: "بارگذاری مقصدها و قوانین پروژه انجام نشد. Migrationهای Workspace و Project Isolation را بررسی کن.",
+      ...(process.env.NODE_ENV !== "production" ? { detail: detail.slice(0, 400) } : {})
+    }, { status: 500, headers: NO_STORE });
   }
 }
 

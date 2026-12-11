@@ -21,7 +21,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
 
   try {
     const rows = await db()`
-      SELECT p.id, p.slug, p.name, p.description, p.kind, p.icon, p.status, p.setup_step,
+      SELECT p.id, p.slug, p.name, p.description, p.kind, p.icon, p.logo_url, p.status, p.setup_step,
              p.created_by::text AS created_by, p.created_at, p.updated_at,
              (SELECT COUNT(*)::int FROM project_members m WHERE m.project_id = p.id AND m.enabled = TRUE) AS member_count,
              (SELECT COUNT(*)::int FROM news_sources s WHERE s.project_id = p.id AND s.enabled = TRUE AND s.archived_at IS NULL) AS source_count,
@@ -53,11 +53,24 @@ export async function PATCH(request: Request, context: { params: Promise<{ proje
   const icon = typeof payload.icon === "string" ? payload.icon : null;
   const setupStep = typeof payload.setupStep === "string" ? payload.setupStep : null;
   const status = typeof payload.status === "string" ? payload.status : null;
+  const logoUrlProvided = Object.prototype.hasOwnProperty.call(payload, "logoUrl");
+  const logoUrlRaw = payload.logoUrl;
+  const logoUrl = logoUrlRaw === null || logoUrlRaw === "" ? null : typeof logoUrlRaw === "string" ? logoUrlRaw.trim() : undefined;
   if (name !== null && (name.length < 2 || name.length > 80)) return fail("نام پروژه معتبر نیست.");
   if (kind !== null && !["news", "gaming", "technology", "mixed"].includes(kind)) return fail("نوع پروژه معتبر نیست.");
   if (icon !== null && !["newspaper", "gamepad-2", "cpu", "radio", "globe", "workflow"].includes(icon)) return fail("آیکون پروژه معتبر نیست.");
   if (setupStep !== null && !["identity", "sources", "ai", "destinations", "team", "review", "complete"].includes(setupStep)) return fail("مرحله راه‌اندازی معتبر نیست.");
   if (status !== null && !["setup", "active", "paused"].includes(status)) return fail("وضعیت پروژه معتبر نیست.");
+  if (logoUrlProvided && logoUrl === undefined) return fail("آدرس لوگو معتبر نیست.");
+  const logoUrlValue = logoUrl ?? null;
+  if (logoUrlValue) {
+    try {
+      const parsedLogoUrl = new URL(logoUrlValue);
+      if (logoUrlValue.length > 1000 || parsedLogoUrl.protocol !== "https:" || !parsedLogoUrl.hostname || parsedLogoUrl.username || parsedLogoUrl.password) {
+        return fail("آدرس لوگو باید یک URL عمومی HTTPS باشد.");
+      }
+    } catch { return fail("آدرس لوگو معتبر نیست."); }
+  }
 
   try {
     const sql = db();
@@ -106,11 +119,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ proje
         description = COALESCE(${description}, description),
         kind = COALESCE(${kind}, kind),
         icon = COALESCE(${icon}, icon),
+        logo_url = CASE WHEN ${logoUrlProvided} THEN ${logoUrlValue} ELSE logo_url END,
         setup_step = CASE WHEN ${status} = 'active' THEN 'complete' ELSE COALESCE(${setupStep}, setup_step) END,
         status = COALESCE(${status}, status),
         updated_at = NOW()
       WHERE id = ${projectId} AND status <> 'archived'
-      RETURNING id, slug, name, description, kind, icon, status, setup_step, updated_at
+      RETURNING id, slug, name, description, kind, icon, logo_url, status, setup_step, updated_at
     `;
     if (!rows[0]) return fail("پروژه پیدا نشد.", 404);
     return Response.json({ ok: true, project: rows[0] }, { headers: noStore });

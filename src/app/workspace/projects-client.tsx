@@ -15,6 +15,7 @@ type Project = {
   description: string;
   kind: "news" | "gaming" | "technology" | "mixed";
   icon: string;
+  logo_url?: string | null;
   status: "setup" | "active" | "paused" | "archived";
   setup_step: string;
   member_count: number;
@@ -81,7 +82,7 @@ export function WorkspaceProjectsClient() {
     try {
       const response = await fetch("/api/workspace/projects", { cache: "no-store", headers });
       const result = await response.json() as { ok?: boolean; error?: string; projects?: Project[]; workspaceRole?: string | null };
-      if (!response.ok || !result.ok) throw new Error(result.error || "بارگذاری Workspace انجام نشد.");
+      if (!response.ok || !result.ok) throw new Error(result.error || "بارگذاری فضای کاری انجام نشد.");
       setProjects(result.projects || []);
       setWorkspaceRole(result.workspaceRole || null);
     } catch (reason) {
@@ -130,18 +131,18 @@ export function WorkspaceProjectsClient() {
   return (
     <main className="ws-page" dir="rtl">
       <header className="ws-topbar">
-        <Link href="/" className="ws-brand"><span className="ws-brand-mark">PW</span><span><b>Personal Workspace</b><small>محیط مدیریت فرایندها</small></span></Link>
+        <Link href="/" className="ws-brand"><span className="ws-brand-mark">CE</span><span><b>مدیریت محتوا</b><small>فضای کاری پروژه‌ها</small></span></Link>
         <div className="ws-top-actions">
-          <span className="ws-top-role">{workspaceRole === "owner" ? "Workspace Owner" : workspaceRole === "administrator" ? "Workspace Admin" : "Member"}</span>
-          {workspaceRole && ["owner", "administrator"].includes(workspaceRole) && <Link className="ws-icon-link" href="/workspace/settings" aria-label="تنظیمات Workspace"><Icon name="sliders" size={16}/></Link>}
+          <span className="ws-top-role">{workspaceRole === "owner" ? "مالک فضای کاری" : workspaceRole === "administrator" ? "مدیر فضای کاری" : "عضو"}</span>
+          {workspaceRole && ["owner", "administrator"].includes(workspaceRole) && <Link className="ws-icon-link" href="/workspace/settings" aria-label="تنظیمات فضای کاری"><Icon name="sliders" size={16}/></Link>}
         </div>
       </header>
 
       <section className="ws-main">
         <div className="ws-heading-row">
           <div>
-            <div className="ws-eyebrow">WORKSPACE / PROJECTS</div>
-            <h1>Projects</h1>
+            <div className="ws-eyebrow">فضای کاری / پروژه‌ها</div>
+            <h1>پروژه‌ها</h1>
             <p>هر پروژه یک فرایند مستقل با محیط، اعضا و تنظیمات خودش است.</p>
           </div>
           {workspaceRole && ["owner", "administrator"].includes(workspaceRole) && (
@@ -152,7 +153,7 @@ export function WorkspaceProjectsClient() {
         <div className="ws-summary-line">
           <span>{loading ? "در حال بارگذاری…" : `${projects.length.toLocaleString("fa-IR")} پروژه`}</span>
           <span className="ws-summary-separator"/>
-          <span>Workspace</span>
+          <span>فضای کاری</span>
         </div>
 
         {error && <div className="ws-error" role="alert"><Icon name="alert" size={15}/>{error}<button onClick={() => void load()}>تلاش مجدد</button></div>}
@@ -162,13 +163,16 @@ export function WorkspaceProjectsClient() {
             {[0, 1, 2].map((item) => <div className="ws-skeleton" key={item}><i/><i/><i/></div>)}
           </div>
         ) : projects.length === 0 ? (
-          <div className="ws-empty"><span><Icon name="layers" size={20}/></span><b>هنوز پروژه‌ای در Workspace وجود ندارد</b><p>برای شروع، یک فرایند مستقل بساز.</p>{workspaceRole && <button className="ws-primary" onClick={() => setModalOpen(true)}><Icon name="plus" size={15}/> ساخت اولین پروژه</button>}</div>
+          <div className="ws-empty"><span><Icon name="layers" size={20}/></span><b>فضای کاری هنوز پروژه‌ای ندارد</b><p>برای شروع، یک فرایند مستقل بساز.</p>{workspaceRole && <button className="ws-primary" onClick={() => setModalOpen(true)}><Icon name="plus" size={15}/> ساخت اولین پروژه</button>}</div>
         ) : (
           <div className="ws-grid">
             {projects.map((project) => (
               <Link className="ws-project-card" href={`/projects/${project.id}`} key={project.id}>
                 <div className="ws-card-top">
-                  <span className="ws-project-mark"><Icon name={projectIcon(project.icon)} size={19}/></span>
+                  <span className="ws-project-mark">
+                    <Icon name={projectIcon(project.icon)} size={19}/>
+                    {project.logo_url && <img src={project.logo_url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.style.display = "none"; }}/>}
+                  </span>
                   <span className={`ws-status ws-status-${project.status}`}><i/>{statusText(project.status)}</span>
                 </div>
                 <div className="ws-card-copy"><h2>{project.name}</h2><p>{project.description || "بدون توضیحات"}</p></div>
@@ -177,16 +181,16 @@ export function WorkspaceProjectsClient() {
                   <span><Icon name="rss" size={13}/>{Number(project.source_count || 0).toLocaleString("fa-IR")} منبع</span>
                   <span><Icon name="news" size={13}/>{Number(project.pending_count || 0).toLocaleString("fa-IR")} در صف</span>
                 </div>
-                <div className="ws-card-foot"><span>{project.role || (workspaceRole === "owner" ? "Owner" : "Project")}</span><Icon name="forward" size={15}/></div>
+                <div className="ws-card-foot"><span>{project.role === "owner" || workspaceRole === "owner" ? "مالک" : project.role === "administrator" ? "مدیر" : "پروژه"}</span><Icon name="forward" size={15}/></div>
               </Link>
             ))}
             {workspaceRole && ["owner", "administrator"].includes(workspaceRole) && (
-              <button type="button" className="ws-project-add" onClick={() => setModalOpen(true)}><span><Icon name="plus" size={18}/></span><b>ساخت پروژه جدید</b><small>یک فرایند مستقل دیگر به Workspace اضافه کن.</small></button>
+              <button type="button" className="ws-project-add" onClick={() => setModalOpen(true)}><span><Icon name="plus" size={18}/></span><b>ساخت پروژه جدید</b><small>یک فرایند مستقل دیگر به فضای کاری اضافه کن.</small></button>
             )}
           </div>
         )}
 
-        <footer className="ws-footer"><span>Content Engine Workspace</span><span>هر پروژه مستقل از پروژه‌های دیگر مدیریت می‌شود.</span></footer>
+        <footer className="ws-footer"><span>فضای کاری مدیریت محتوا</span><span>هر پروژه مستقل از پروژه‌های دیگر مدیریت می‌شود.</span></footer>
       </section>
 
       <Modal

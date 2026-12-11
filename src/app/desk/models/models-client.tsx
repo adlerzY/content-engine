@@ -76,6 +76,7 @@ export function ModelsClient() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [events, setEvents] = useState<UsageEvent[]>([]);
   const [encryptionReady, setEncryptionReady] = useState(false);
+  const [encryptionConfigured, setEncryptionConfigured] = useState(false);
 
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [connectionId, setConnectionId] = useState("");
@@ -111,13 +112,14 @@ export function ModelsClient() {
     setError("");
     try {
       const response = await fetch("/api/desk/models", { method: "GET", cache: "no-store", headers: { "x-telegram-init-data": auth, "x-project-id": projectId } });
-      const result = await response.json() as { ok?: boolean; error?: string; connections?: Connection[]; profiles?: Profile[]; events?: UsageEvent[]; encryptionReady?: boolean };
+      const result = await response.json() as { ok?: boolean; error?: string; connections?: Connection[]; profiles?: Profile[]; events?: UsageEvent[]; encryptionReady?: boolean; encryptionStatus?: { configured?: boolean; validLength?: boolean } };
       if (!response.ok || !result.ok) throw new Error(result.error || "دریافت تنظیمات مدل‌ها ناموفق بود.");
       const nextConnections = result.connections || [];
       setConnections(nextConnections);
       setProfiles(result.profiles || []);
       setEvents(result.events || []);
       setEncryptionReady(Boolean(result.encryptionReady));
+      setEncryptionConfigured(Boolean(result.encryptionStatus?.configured));
       setProfileConnectionId((current) => nextConnections.some((item) => item.id === current) ? current : nextConnections[0]?.id || "");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ارتباط با سرور برقرار نشد.");
@@ -275,7 +277,7 @@ export function ModelsClient() {
           </div>
         </div>
 
-        {!loading && !encryptionReady && <Alert>APP_ENCRYPTION_KEY تنظیم نشده است. تا تنظیم آن امکان ذخیره API Key وجود ندارد.</Alert>}
+        {!loading && !encryptionReady && <Alert>{encryptionConfigured ? "APP_ENCRYPTION_KEY در محیط فعلی کمتر از ۳۲ کاراکتر است." : "APP_ENCRYPTION_KEY در محیط اجرای فعلی پیدا نشد."} کلید قبلی را در Vercel → Settings → Environment Variables برای محیط Production (و در صورت نیاز Preview) بررسی کن و پس از ذخیره، Redeploy انجام بده. کلید را تغییر نده؛ کلیدهای قبلی با همان مقدار رمزگشایی می‌شوند.</Alert>}
 
         <div className="ce-stats">
           <Stat label="اتصالات" value={fa(connections.length)} note="کلیدها رمزنگاری‌شده نگهداری می‌شوند." />

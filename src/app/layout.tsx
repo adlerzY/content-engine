@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import { TelegramScript } from "@/app/desk/telegram-script";
 import "./globals.css";
 
 const vazirmatn = localFont({
@@ -10,8 +11,8 @@ const vazirmatn = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Personal Content Engine",
-  description: "Personal news collection and Telegram publishing workflow."
+  title: "مدیریت محتوا",
+  description: "محیط مدیریت و انتشار اخبار در پروژه‌های مستقل."
 };
 
 export const viewport: Viewport = {
@@ -24,7 +25,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="fa" dir="rtl" className={vazirmatn.variable}>
-      <body>{children}</body>
+      <body>
+        <TelegramScript />
+        {children}
+      </body>
     </html>
   );
 }

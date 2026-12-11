@@ -64,7 +64,7 @@ export function MediaClient({ projectId }: { projectId: string }) {
   if (telegramStatus === "outside") return <Gate />;
   const usedBytes = Number(data?.usage?.bytes || 0);
   return (
-    <Shell title="Media Library" busy={loading || busy}>
+    <Shell title="کتابخانه رسانه" busy={loading || busy}>
       <main className="ce-page" dir="rtl">
         <div className="ce-page-head"><div><h1>کتابخانه رسانه</h1><p>تصاویر این فضا فقط در محدوده همین پروژه ذخیره و فهرست می‌شوند.</p></div><div className="ce-actions"><Link className="ce-btn" href={`/projects/${projectId}`}>بازگشت به پروژه</Link><button type="button" className="ce-btn" onClick={() => void load()} disabled={loading}>به‌روزرسانی</button></div></div>
         {error && <div className="ce-alert ce-alert-error">{error}</div>}{notice && <div className="ce-alert ce-alert-success">{notice}</div>}

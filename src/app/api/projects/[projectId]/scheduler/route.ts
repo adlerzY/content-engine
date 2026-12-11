@@ -11,9 +11,9 @@ function fail(error: string, status = 400) {
 
 export async function GET(request: Request, context: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await context.params;
-  if (!(await authorizeProject(request, "queue.view", projectId))) return fail("Unauthorized", 401);
 
   try {
+    if (!(await authorizeProject(request, "queue.view", projectId))) return fail("Unauthorized", 401);
     const sql = db();
     const [projectRows, sourceRows, runRows, queueRows, deliveryRows] = await Promise.all([
       sql`
@@ -57,7 +57,13 @@ export async function GET(request: Request, context: { params: Promise<{ project
       deliveries: deliveryCounts
     }, { headers: NO_STORE });
   } catch (error) {
-    console.error("Project scheduler snapshot failed:", error instanceof Error ? error.message : error);
-    return fail("وضعیت Scheduler بارگذاری نشد.", 500);
+    const detail = error instanceof Error ? error.message : "Unknown database error";
+    console.error("Project scheduler snapshot failed:", { projectId, detail });
+    return Response.json({
+      ok: false,
+      code: "PROJECT_SCHEDULER_LOAD_FAILED",
+      error: "وضعیت زمان‌بندی بارگذاری نشد. ساختار دیتابیس و اجرای Migrationهای Workspace و Phase 4B را بررسی کن.",
+      ...(process.env.NODE_ENV !== "production" ? { detail: detail.slice(0, 400) } : {})
+    }, { status: 500, headers: NO_STORE });
   }
 }

@@ -1,7 +1,7 @@
 import { WorkspaceProjectsClient } from "@/app/workspace/projects-client";
 
 export const metadata = {
-  title: "Projects · Personal Workspace",
+  title: "پروژه‌ها | فضای کاری مدیریت محتوا",
   description: "محیط مرکزی مدیریت پروژه‌ها و فرایندهای مستقل."
 };
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { authorizeProject, projectIdFromRequest } from "@/lib/workspaces";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
-import { encryptSecret, encryptionReady, keyHint } from "@/lib/secret-box";
+import { encryptSecret, encryptionReady, encryptionStatus, keyHint } from "@/lib/secret-box";
 import { testProfile } from "@/lib/ai";
 
 export const runtime = "nodejs";
@@ -89,9 +89,9 @@ async function loadSnapshot(projectId: string) {
 
 export async function GET(request: Request) {
   const projectId = projectIdFromRequest(request);
-  if (!(await authorizeProject(request, "models.manage", projectId))) return unauthorized();
   try {
-    return Response.json({ ok: true, ...(await loadSnapshot(projectId)), encryptionReady: encryptionReady() }, {
+    if (!(await authorizeProject(request, "models.manage", projectId))) return unauthorized();
+    return Response.json({ ok: true, ...(await loadSnapshot(projectId)), encryptionReady: encryptionReady(), encryptionStatus: encryptionStatus() }, {
       headers: { "Cache-Control": "no-store" }
     });
   } catch (error) {
@@ -102,7 +102,12 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const projectId = projectIdFromRequest(request);
-  if (!(await authorizeProject(request, "models.manage", projectId))) return unauthorized();
+  try {
+    if (!(await authorizeProject(request, "models.manage", projectId))) return unauthorized();
+  } catch (error) {
+    console.error("AI settings authorization failed:", error instanceof Error ? error.message : error);
+    return Response.json({ ok: false, error: "بررسی دسترسی به تنظیمات مدل‌ها با خطای پایگاه داده مواجه شد." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
 
   let payload: Record<string, unknown>;
   try {
@@ -131,7 +136,7 @@ export async function POST(request: Request) {
         return Response.json({ ok: false, error: "سقف مصرف روزانه باید عدد صحیح مثبت باشد یا خالی بماند." }, { status: 400 });
       }
       if (!encryptionReady()) {
-        return Response.json({ ok: false, error: "APP_ENCRYPTION_KEY در محیط سرور تنظیم نشده است." }, { status: 503 });
+        return Response.json({ ok: false, error: "APP_ENCRYPTION_KEY در محیط اجرای فعلی در دسترس نیست یا کمتر از ۳۲ کاراکتر است. مقدار قبلی کلید را در Environment Variables همان محیط Vercel حفظ و سپس Redeploy کن؛ کلید جدید نساز." }, { status: 503 });
       }
 
       const baseUrl = provider === "openai_compatible" ? await safeBaseUrl(payload.baseUrl) : null;

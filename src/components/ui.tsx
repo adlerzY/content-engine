@@ -13,11 +13,13 @@ const NAV: { path: string; label: string; icon: IconName }[] = [
   { path: "", label: "نمای کلی پروژه", icon: "grid" },
   { path: "/sources", label: "منابع خبری", icon: "rss" },
   { path: "/queue", label: "صف خبر", icon: "news" },
-  { path: "/models", label: "مدل‌های AI", icon: "cpu" },
+  { path: "/models", label: "استودیو هوش مصنوعی", icon: "cpu" },
   { path: "/control", label: "مقصدها و قوانین", icon: "send" },
-  { path: "/scheduler", label: "Scheduler", icon: "sliders" },
+  { path: "/scheduler", label: "زمان‌بندی", icon: "sliders" },
   { path: "/media", label: "کتابخانه رسانه", icon: "archive" },
-  { path: "/activity", label: "فعالیت و گزارش‌ها", icon: "layers" }
+  { path: "/activity", label: "فعالیت و گزارش‌ها", icon: "layers" },
+  { path: "/members", label: "اعضای پروژه", icon: "users" },
+  { path: "/settings", label: "تنظیمات پروژه", icon: "key" }
 ];
 
 export function Shell({ title, actions, flush, busy, barHidden, children }: {
@@ -52,10 +54,10 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
       <aside className="ce-side" aria-label="ناوبری">
         <Link href={projectHref("")} className="ce-brand">
           <span className="ce-logo">CE</span>
-          <span className="ce-brand-name"><b>Project Workspace</b><span>Content Engine</span></span>
+          <span className="ce-brand-name"><b>مدیریت محتوا</b><span>Content Engine</span></span>
         </Link>
         <nav className="ce-nav">
-          <span className="ce-nav-label">WORKSPACE</span>
+          <span className="ce-nav-label">فضای پروژه</span>
           {NAV.map((item) => {
             const href = projectHref(item.path);
             return (
@@ -82,9 +84,9 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
             <Icon name="menu" size={16} />
           </button>
           <nav className="ce-crumbs" aria-label="مسیر">
-            <Link href="/" className="ce-crumb-hide">Projects</Link>
+            <Link href="/" className="ce-crumb-hide">همه پروژه‌ها</Link>
             <i className="ce-crumb-hide">/</i>
-            <Link href={projectHref("")} className="ce-crumb-hide">Project</Link>
+            <Link href={projectHref("")} className="ce-crumb-hide">نمای کلی</Link>
             <i className="ce-crumb-hide">/</i>
             <b>{title}</b>
           </nav>
