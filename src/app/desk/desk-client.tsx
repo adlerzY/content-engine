@@ -35,6 +35,7 @@ declare global {
 type Article = {
   id: string;
   source_title: string;
+  source_name?: string | null;
   source_excerpt: string | null;
   draft_title: string | null;
   draft_body: string | null;
@@ -68,7 +69,7 @@ const BG = "#0d0e11";
 const NARROW_QUERY = "(max-width: 859px)";
 const EMPTY_STATS: Stats = { pending: 0, published: 0, rejected: 0, attention: 0 };
 const PENDING_GROUP = ["discovered", "pending_review", "processing_failed", "review_sending", "processing"];
-const ARCHIVE_GROUP = ["rejected", "superseded"];
+const ARCHIVE_GROUP = ["rejected", "superseded", "filtered"];
 const RUN_DOT: Record<string, string> = { completed: "published", failed: "processing_failed", running: "processing" };
 
 const TABS: { key: Tab; label: string }[] = [
@@ -96,6 +97,7 @@ function statusLabel(status: string): string {
     pending_review: "در انتظار بررسی",
     published: "منتشر شده",
     rejected: "رد شده",
+    filtered: "فیلتر شد",
     processing_failed: "خطای پردازش",
     review_sending: "در حال آماده‌سازی",
     publishing: "در حال انتشار",
@@ -156,7 +158,7 @@ const ArticleItem = memo(function ArticleItem({ article, current, onSelect }: {
         <time>{formatDate(article.published_at || article.created_at)}</time>
       </span>
       <strong>{article.draft_title || article.source_title}</strong>
-      <small>Wowhead · {article.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</small>
+      <small>{article.source_name || "منبع خبری"} · {article.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</small>
     </button>
   );
 });
@@ -348,7 +350,7 @@ export function DeskClient() {
       ? articles.find((item) => item.id !== article.id && item.status === "pending_review")
       : undefined;
 
-    setArticles((current) => current.map((item) => item.id === article.id ? article : item));
+    setArticles((current) => current.map((item) => item.id === article.id ? { ...article, source_name: article.source_name || item.source_name } : item));
 
     if (action === "publish") {
       setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), published: current.published + 1 }));
@@ -455,6 +457,7 @@ export function DeskClient() {
         <header className="desk-head">
           <div>
             <p className="desk-kicker">Content Engine</p>
+            <a className="desk-kicker" href="/desk/sources">مدیریت منابع خبری</a>
             <h1>اتاق خبر</h1>
             <p className="desk-meta">
               {latestRun && <i className="desk-dot" data-status={RUN_DOT[latestRun.status] || "processing"} />}
@@ -522,7 +525,7 @@ export function DeskClient() {
         </div>
 
         <footer className="desk-list-foot">
-          <span>Wowhead RSS</span>
+          <span>منابع خبری</span>
           <span>
             {latestRun
               ? `آخرین چرخه: ${fa(latestRun.scanned_count)} خبر بررسی، ${fa(latestRun.drafted_count)} پیش‌نویس`
@@ -553,7 +556,7 @@ export function DeskClient() {
 
             <div className="desk-dbody">
               <p className="desk-byline">
-                <b>Wowhead</b>
+                <b>{selectedArticle.source_name || "منبع خبری"}</b>
                 <time>{formatDate(selectedArticle.published_at || selectedArticle.created_at)}</time>
               </p>
               <p className="desk-origin" dir="auto">{selectedArticle.source_title}</p>

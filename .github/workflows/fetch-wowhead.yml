@@ -1,22 +1,22 @@
-name: Fetch Wowhead News
+name: Content Engine Scheduler
 
 on:
-  # One hourly discovery cycle, offset from the top of the hour to reduce
-  # GitHub's scheduled-workflow congestion.
+  # GitHub's scheduled workflows have a 5-minute minimum cadence. For a
+  # one-minute cadence, configure cron-job.org to call /api/cron/tick too.
   schedule:
-    - cron: "17 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
 concurrency:
-  group: wowhead-fetch
+  group: content-engine-scheduler
   cancel-in-progress: false
 
 jobs:
-  fetch:
+  tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 2
     steps:
-      - name: Discover and store all new Wowhead articles
+      - name: Run one scheduler tick
         env:
           APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -24,39 +24,13 @@ jobs:
           set -euo pipefail
           test -n "$APP_BASE_URL"
           test -n "$CRON_SECRET"
-          if ! curl --fail-with-body --silent --show-error \
+
+          response="$(curl --fail-with-body --silent --show-error \
             --connect-timeout 10 --max-time 70 \
-            --retry 2 --retry-delay 4 --retry-connrefused \
-            -X POST "${APP_BASE_URL%/}/api/cron/fetch" \
+            --retry 2 --retry-delay 3 --retry-connrefused \
+            -X POST "${APP_BASE_URL%/}/api/cron/tick" \
             -H "Authorization: Bearer ${CRON_SECRET}" \
-            -H "Content-Type: application/json"; then
-            echo "::warning::Wowhead ingestion failed. Existing queued articles will still be processed; the next hourly run will retry RSS discovery."
-          fi
+            -H "Content-Type: application/json")"
 
-      - name: Drain the queue and send every due new draft to Telegram
-        env:
-          APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: |
-          set -euo pipefail
-          test -n "$APP_BASE_URL"
-          test -n "$CRON_SECRET"
-
-          # Each article is handled by a separate short Vercel invocation.
-          # A failed article is put on backoff and does not block later items.
-          for attempt in $(seq 1 60); do
-            response="$(curl --fail-with-body --silent --show-error \
-              --connect-timeout 10 --max-time 70 \
-              --retry 1 --retry-delay 3 --retry-connrefused \
-              -X POST "${APP_BASE_URL%/}/api/cron/process" \
-              -H "Authorization: Bearer ${CRON_SECRET}" \
-              -H "Content-Type: application/json")"
-
-            echo "$response"
-            echo "$response" | jq -e '.ok == true' >/dev/null
-            has_more="$(echo "$response" | jq -r '.hasMore // false')"
-            if [ "$has_more" != "true" ]; then
-              break
-            fi
-            sleep 1
-          done
+          echo "$response"
+          echo "$response" | jq -e '.ok == true' >/dev/null

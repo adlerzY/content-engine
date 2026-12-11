@@ -16,6 +16,7 @@ export const maxDuration = 60;
 type DeskArticle = {
   id: string;
   link: string;
+  source_name?: string | null;
   source_title: string;
   source_excerpt: string | null;
   published_at: string | null;
@@ -111,12 +112,12 @@ export async function GET(request: Request) {
       SELECT
         COUNT(*) FILTER (WHERE status IN ('discovered', 'pending_review', 'processing', 'processing_failed', 'review_sending'))::int AS pending_count,
         COUNT(*) FILTER (WHERE status = 'published')::int AS published_count,
-        COUNT(*) FILTER (WHERE status = 'rejected')::int AS rejected_count,
+        COUNT(*) FILTER (WHERE status IN ('rejected', 'filtered'))::int AS rejected_count,
         COUNT(*) FILTER (WHERE status IN ('processing_failed', 'review_sending', 'publishing'))::int AS attention_count,
         COALESCE((
           SELECT json_agg(row_to_json(recent))
           FROM (
-            SELECT id, source_title, source_excerpt, draft_title, draft_body,
+            SELECT id, origin_source_name AS source_name, source_title, source_excerpt, draft_title, draft_body,
                    link, ai_mode,
                    CASE WHEN status = 'discovered' THEN 'processing' ELSE status END AS status,
                    error_message, published_at, published_at_actual, created_at, updated_at
@@ -124,14 +125,20 @@ export async function GET(request: Request) {
             WHERE source_key = 'wowhead'
               AND status <> 'superseded'
               AND (
-                status NOT IN ('published', 'rejected')
+                status NOT IN ('published', 'rejected', 'filtered')
                 OR id IN (
                   SELECT id
-                  FROM articles
-                  WHERE source_key = 'wowhead'
-                    AND status IN ('published', 'rejected')
-                  ORDER BY updated_at DESC, created_at DESC
-                  LIMIT 40
+                  FROM (
+                    SELECT id,
+                           ROW_NUMBER() OVER (
+                             PARTITION BY origin_source_id
+                             ORDER BY updated_at DESC, created_at DESC
+                           ) AS terminal_position
+                    FROM articles
+                    WHERE source_key = 'wowhead'
+                      AND status IN ('published', 'rejected', 'filtered')
+                  ) AS recent_terminal
+                  WHERE terminal_position <= 40
                 )
               )
             ORDER BY updated_at DESC, created_at DESC
