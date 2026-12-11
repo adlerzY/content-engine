@@ -4,8 +4,11 @@ import { useEffect, useState } from "react";
 
 export type TelegramWebApp = {
   initData: string;
+  platform?: string;
   ready: () => void;
   expand: () => void;
+  requestFullscreen?: () => void;
+  isFullscreen?: boolean;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
   disableVerticalSwipes?: () => void;
@@ -47,6 +50,11 @@ export function useTelegram() {
       webApp.disableVerticalSwipes?.();
       webApp.setHeaderColor?.(BACKGROUND);
       webApp.setBackgroundColor?.(BACKGROUND);
+      try {
+        webApp.requestFullscreen?.();
+      } catch {
+        webApp.expand();
+      }
       setInitData(webApp.initData);
       setStatus("ready");
       return true;

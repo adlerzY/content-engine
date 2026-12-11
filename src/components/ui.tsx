@@ -10,10 +10,11 @@ import type { IconName } from "@/components/icons";
 export type Tone = "neutral" | "ok" | "warn" | "err" | "info";
 
 const NAV: { href: string; label: string; icon: IconName }[] = [
-  { href: "/desk", label: "میز خبر", icon: "news" },
+  { href: "/projects/content-engine", label: "نمای کلی پروژه", icon: "grid" },
+  { href: "/desk", label: "صف خبرها", icon: "news" },
   { href: "/desk/sources", label: "منابع خبری", icon: "rss" },
   { href: "/desk/models", label: "مدل‌های AI", icon: "cpu" },
-  { href: "/desk/control", label: "مقصدها و دسترسی‌ها", icon: "sliders" }
+  { href: "/desk/control", label: "مقصدها و قوانین", icon: "sliders" }
 ];
 
 export function Shell({ title, actions, flush, busy, barHidden, children }: {
@@ -36,16 +37,16 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  const isActive = (href: string) => (href === "/desk" ? pathname === "/desk" : pathname.startsWith(href));
+  const isActive = (href: string) => (href === "/projects/content-engine" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`));
 
   return (
     <div className="ce-app" data-nav={open ? "open" : "closed"} data-bar={barHidden ? "hidden" : "shown"}>
       {busy && <div className="ce-progress" aria-hidden="true" />}
 
       <aside className="ce-side" aria-label="ناوبری">
-        <Link href="/" className="ce-brand">
+        <Link href="/projects/content-engine" className="ce-brand">
           <span className="ce-logo">CE</span>
-          <span className="ce-brand-name"><b>Content Engine</b><span>Personal workspace</span></span>
+          <span className="ce-brand-name"><b>Gaming &amp; Tech News</b><span>Project Workspace</span></span>
         </Link>
         <nav className="ce-nav">
           <span className="ce-nav-label">WORKSPACE</span>
@@ -74,7 +75,7 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
           <nav className="ce-crumbs" aria-label="مسیر">
             <Link href="/" className="ce-crumb-hide">Projects</Link>
             <i className="ce-crumb-hide">/</i>
-            <Link href="/desk" className="ce-crumb-hide">Content Engine</Link>
+            <Link href="/projects/content-engine" className="ce-crumb-hide">Gaming &amp; Tech News</Link>
             <i className="ce-crumb-hide">/</i>
             <b>{title}</b>
           </nav>

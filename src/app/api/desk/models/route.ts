@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
-import { isAuthorizedTelegramAdmin } from "@/lib/telegram-webapp-auth";
+import { authorizeAdmin } from "@/lib/access";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
 import { encryptSecret, encryptionReady, keyHint } from "@/lib/secret-box";
 import { testProfile } from "@/lib/ai";
@@ -85,7 +85,7 @@ async function loadSnapshot() {
 }
 
 export async function GET(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
+  if (!(await authorizeAdmin(request, "models.manage"))) return unauthorized();
   try {
     return Response.json({ ok: true, ...(await loadSnapshot()), encryptionReady: encryptionReady() }, {
       headers: { "Cache-Control": "no-store" }
@@ -97,7 +97,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
+  if (!(await authorizeAdmin(request, "models.manage"))) return unauthorized();
 
   let payload: Record<string, unknown>;
   try {

@@ -3,6 +3,7 @@ import { config } from "@/lib/config";
 import {
   authorizeAdmin,
   deleteAdmin,
+  getAdmin,
   hasPermission,
   isRole,
   listAdmins,
@@ -131,7 +132,8 @@ export async function GET(request: Request) {
       `
     ]);
 
-    const canAdmins = hasPermission(admin.role, "admins.manage");
+    const workspaceAdmin = await getAdmin(admin.id);
+    const canAdmins = Boolean(workspaceAdmin && hasPermission(workspaceAdmin.role, "admins.manage"));
     const admins = canAdmins ? await listAdmins() : [];
     const activity = canAdmins
       ? await sql`
@@ -181,11 +183,13 @@ export async function POST(request: Request) {
 
   try {
     if (action === "save_admin") {
-      const denied = need(admin, "admins.manage");
+      const workspaceAdmin = await getAdmin(admin.id);
+      if (!workspaceAdmin || !hasPermission(workspaceAdmin.role, "admins.manage")) return fail("مدیریت کاربران فقط از تنظیمات Workspace امکان‌پذیر است.", 403);
+      const denied = need(workspaceAdmin, "admins.manage");
       if (denied) return denied;
       const role = text(payload.role, 20);
       if (!isRole(role)) return fail("نقش انتخاب‌شده معتبر نیست.");
-      const error = await upsertAdmin(admin, {
+      const error = await upsertAdmin(workspaceAdmin, {
         userId: Number(payload.userId),
         displayName: text(payload.displayName, 80),
         role,
@@ -195,9 +199,11 @@ export async function POST(request: Request) {
     }
 
     if (action === "remove_admin") {
-      const denied = need(admin, "admins.manage");
+      const workspaceAdmin = await getAdmin(admin.id);
+      if (!workspaceAdmin || !hasPermission(workspaceAdmin.role, "admins.manage")) return fail("مدیریت کاربران فقط از تنظیمات Workspace امکان‌پذیر است.", 403);
+      const denied = need(workspaceAdmin, "admins.manage");
       if (denied) return denied;
-      const error = await deleteAdmin(admin, Number(payload.userId));
+      const error = await deleteAdmin(workspaceAdmin, Number(payload.userId));
       return error ? fail(error, 403) : Response.json({ ok: true }, { headers: NO_STORE });
     }
 

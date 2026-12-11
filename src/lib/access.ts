@@ -71,7 +71,22 @@ export async function authorizeAdmin(request: Request, permission: Permission): 
   const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
   if (!userId) return null;
   const admin = await getAdmin(userId);
-  return admin && hasPermission(admin.role, permission) ? admin : null;
+  if (admin && hasPermission(admin.role, permission)) return admin;
+  const projectId = request.headers.get("x-project-id")?.trim() || "content-engine";
+  if (projectId !== "content-engine") return null;
+  const rows = await db()`
+    SELECT m.telegram_user_id, m.display_name, m.role
+    FROM project_members m
+    INNER JOIN workspace_projects p ON p.id = m.project_id AND p.status = 'active'
+    WHERE m.project_id = ${projectId}
+      AND m.telegram_user_id = ${userId}
+      AND m.enabled = TRUE
+    LIMIT 1
+  ` as unknown as Array<{ telegram_user_id: number | string; display_name: string; role: string }>;
+  const member = rows[0];
+  if (!member || !isRole(member.role)) return null;
+  const projectAdmin: Admin = { id: Number(member.telegram_user_id), name: member.display_name || String(member.telegram_user_id), role: member.role as Role };
+  return hasPermission(projectAdmin.role, permission) ? projectAdmin : null;
 }
 
 export async function logActivity(actorId: number | null, action: string, target = "", detail = ""): Promise<void> {

@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { isAuthorizedTelegramAdmin } from "@/lib/telegram-webapp-auth";
+import { authorizeAdmin } from "@/lib/access";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
 
 export const runtime = "nodejs";
@@ -46,7 +46,7 @@ async function getSetting(key: string, fallback: number): Promise<number> {
 }
 
 export async function GET(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
+  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
 
   try {
     const sources = await db()`
@@ -80,7 +80,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
+  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
 
   let payload: Record<string, unknown>;
   try {
@@ -154,7 +154,7 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
+  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
 
   let payload: Record<string, unknown>;
   try {
@@ -222,7 +222,7 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!isAuthorizedTelegramAdmin(getInitData(request))) return unauthorized();
+  if (!(await authorizeAdmin(request, "sources.manage"))) return unauthorized();
 
   let payload: { sourceId?: unknown };
   try {

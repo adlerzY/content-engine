@@ -251,16 +251,15 @@ export function ControlClient() {
   const tabs: { key: Tab; label: string }[] = [
     { key: "destinations", label: "مقصدها" },
     { key: "rules", label: "قوانین مسیر" },
-    { key: "admins", label: "مدیران" },
     { key: "system", label: "سیستم و گزارش" }
   ];
 
   return (
-    <Shell title="مقصدها و دسترسی‌ها" busy={loading || busy}>
+    <Shell title="مقصدها و قوانین" busy={loading || busy}>
       <div className="ce-page">
         <div className="ce-page-head">
           <div>
-            <h1>مقصدها، قوانین و دسترسی‌ها</h1>
+            <h1>مقصدها و قوانین انتشار</h1>
             <p>{data ? `نقش شما: ${ROLE_LABELS[data.me.role]}` : "در حال بارگذاری…"}</p>
           </div>
         </div>
