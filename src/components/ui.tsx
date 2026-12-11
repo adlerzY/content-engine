@@ -2,27 +2,23 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import type { IconName } from "@/components/icons";
+import { useFrame } from "@/components/frame-context";
 
 export type Tone = "neutral" | "ok" | "warn" | "err" | "info";
 
-const NAV: { path: string; label: string; icon: IconName }[] = [
-  { path: "", label: "نمای کلی پروژه", icon: "grid" },
-  { path: "/sources", label: "منابع خبری", icon: "rss" },
-  { path: "/queue", label: "صف خبر", icon: "news" },
-  { path: "/models", label: "استودیو هوش مصنوعی", icon: "cpu" },
-  { path: "/control", label: "مقصدها و قوانین", icon: "send" },
-  { path: "/scheduler", label: "زمان‌بندی", icon: "sliders" },
-  { path: "/media", label: "کتابخانه رسانه", icon: "archive" },
-  { path: "/activity", label: "فعالیت و گزارش‌ها", icon: "layers" },
-  { path: "/members", label: "اعضای پروژه", icon: "users" },
-  { path: "/settings", label: "تنظیمات پروژه", icon: "key" }
-];
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-export function Shell({ title, actions, flush, busy, barHidden, children }: {
+/**
+ * Compatibility shell. The persistent chrome (sidebar, top bar, bottom bar) now
+ * lives in the route layout, so navigation never remounts it. A page still
+ * declares its title/actions/busy state here and renders its content inline.
+ */
+export function Shell({ title, actions, busy, barHidden, children }: {
   title: string;
   actions?: ReactNode;
   flush?: boolean;
@@ -30,71 +26,19 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
   barHidden?: boolean;
   children: ReactNode;
 }) {
+  const frame = useFrame();
   const pathname = usePathname() ?? "";
-  const projectMatch = pathname.match(/^\/projects\/([^/]+)/);
-  const projectId = projectMatch ? decodeURIComponent(projectMatch[1]) : "content-engine";
-  const [open, setOpen] = useState(false);
+  const setMeta = frame?.setMeta;
 
-  useEffect(() => { setOpen(false); }, [pathname]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
-  const projectHref = (path: string) => `/projects/${encodeURIComponent(projectId)}${path}`;
-  const isActive = (href: string, exact = false) => exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
+  useIsoLayoutEffect(() => {
+    setMeta?.({ path: pathname, title: title ?? "", busy: Boolean(busy), hidden: Boolean(barHidden) });
+  }, [setMeta, pathname, title, busy, barHidden]);
 
   return (
-    <div className="ce-app" data-nav={open ? "open" : "closed"} data-bar={barHidden ? "hidden" : "shown"}>
-      {busy && <div className="ce-progress" aria-hidden="true" />}
-
-      <aside className="ce-side" aria-label="ناوبری">
-        <Link href={projectHref("")} className="ce-brand">
-          <span className="ce-logo">CE</span>
-          <span className="ce-brand-name"><b>مدیریت محتوا</b><span>Content Engine</span></span>
-        </Link>
-        <nav className="ce-nav">
-          <span className="ce-nav-label">فضای پروژه</span>
-          {NAV.map((item) => {
-            const href = projectHref(item.path);
-            return (
-              <Link key={item.path} href={href} aria-current={isActive(href, item.path === "") ? "page" : undefined}>
-                <Icon name={item.icon} size={16} />
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
-        <div className="ce-side-foot">
-          <Link href="/">
-            <span>همه پروژه‌ها</span>
-            <Icon name="grid" size={15} />
-          </Link>
-        </div>
-      </aside>
-
-      <div className="ce-nav-scrim" onClick={() => setOpen(false)} />
-
-      <div className="ce-main">
-        <header className="ce-topbar">
-          <button type="button" className="ce-icon-btn ce-burger" onClick={() => setOpen(true)} aria-label="باز کردن منو">
-            <Icon name="menu" size={16} />
-          </button>
-          <nav className="ce-crumbs" aria-label="مسیر">
-            <Link href="/" className="ce-crumb-hide">همه پروژه‌ها</Link>
-            <i className="ce-crumb-hide">/</i>
-            <Link href={projectHref("")} className="ce-crumb-hide">نمای کلی</Link>
-            <i className="ce-crumb-hide">/</i>
-            <b>{title}</b>
-          </nav>
-          {actions && <div className="ce-topbar-actions">{actions}</div>}
-        </header>
-        <main className={`ce-content${flush ? " is-flush" : ""}`}>{children}</main>
-      </div>
-    </div>
+    <>
+      {actions && frame?.actionsEl ? createPortal(actions, frame.actionsEl) : null}
+      {children}
+    </>
   );
 }
 
@@ -102,7 +46,7 @@ export function Gate() {
   return (
     <main className="ce-gate" dir="rtl">
       <div className="ce-gate-card">
-        <span className="ce-gate-icon"><Icon name="lock" size={18} /></span>
+        <span className="ce-gate-icon"><Icon name="lock" size={20} /></span>
         <p className="ce-kicker">Content Engine</p>
         <h1>این فضا برای مدیر خبر است.</h1>
         <p>پنل را از منوی ربات تلگرام باز کن تا هویت مدیر به‌صورت امن تأیید شود.</p>
@@ -191,7 +135,7 @@ export function Switch({ checked, onChange, disabled, label, ariaLabel }: {
 export function Empty({ title, icon = "layers", children }: { title: string; icon?: IconName; children?: ReactNode }) {
   return (
     <div className="ce-empty">
-      <span className="ce-empty-icon"><Icon name={icon} size={16} /></span>
+      <span className="ce-empty-icon"><Icon name={icon} size={18} /></span>
       <b>{title}</b>
       {children && <p>{children}</p>}
     </div>
@@ -212,26 +156,51 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
   );
 }
 
+/** Shown instantly by route `loading.tsx` while the page chunk streams in. */
+export function PageSkeleton() {
+  return (
+    <div className="ce-page" aria-busy="true">
+      <i className="ce-skel ce-skel-title" />
+      <div className="ce-card"><Skeleton rows={4} /></div>
+    </div>
+  );
+}
+
 export function Alert({ children }: { children: ReactNode }) {
   return (
     <div className="ce-alert" role="alert">
-      <Icon name="alert" size={15} />
+      <Icon name="alert" size={16} />
       <div>{children}</div>
     </div>
   );
 }
 
-export function Toast({ tone, message, onClose }: { tone: "ok" | "error"; message: string; onClose: () => void }) {
+export function Toast({ tone, message, onClose, action }: {
+  tone: "ok" | "error";
+  message: string;
+  onClose: () => void;
+  action?: { label: string; onClick: () => void };
+}) {
+  const closeRef = useRef(onClose);
+  const hasAction = Boolean(action);
   useEffect(() => {
-    const timer = window.setTimeout(onClose, tone === "error" ? 8000 : 3400);
+    closeRef.current = onClose;
+  });
+  useEffect(() => {
+    const timer = window.setTimeout(() => closeRef.current(), tone === "error" ? 8000 : hasAction ? 6500 : 3400);
     return () => window.clearTimeout(timer);
-  }, [message, tone]);
+  }, [message, tone, hasAction]);
 
   return (
     <div className="ce-toast" data-tone={tone} role={tone === "error" ? "alert" : "status"}>
-      <Icon name={tone === "error" ? "alert" : "check"} size={15} />
+      <Icon name={tone === "error" ? "alert" : "check"} size={17} />
       <span>{message}</span>
-      <button type="button" className="ce-toast-x" onClick={onClose} aria-label="بستن"><Icon name="x" size={13} /></button>
+      {action && (
+        <button type="button" className="ce-toast-act" onClick={() => { onClose(); action.onClick(); }}>
+          {action.label}
+        </button>
+      )}
+      <button type="button" className="ce-toast-x" onClick={onClose} aria-label="بستن"><Icon name="x" size={14} /></button>
     </div>
   );
 }
@@ -246,12 +215,16 @@ export function Modal({ open, onClose, title, description, size = "md", onSubmit
   footer?: ReactNode;
   children?: ReactNode;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const focusTarget = dialogRef.current?.querySelector<HTMLElement>("input, select, textarea") ?? dialogRef.current;
+    focusTarget?.focus({ preventScroll: true });
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
@@ -270,13 +243,13 @@ export function Modal({ open, onClose, title, description, size = "md", onSubmit
   return (
     <div className="ce-modal-root">
       <div className="ce-scrim" onClick={onClose} />
-      <div className="ce-modal" data-size={size} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="ce-modal" ref={dialogRef} tabIndex={-1} data-size={size} role="dialog" aria-modal="true" aria-label={title}>
         <header className="ce-modal-head">
           <div>
             <h3>{title}</h3>
             {description && <p>{description}</p>}
           </div>
-          <button type="button" className="ce-icon-btn" onClick={onClose} aria-label="بستن"><Icon name="x" size={15} /></button>
+          <button type="button" className="ce-icon-btn" onClick={onClose} aria-label="بستن"><Icon name="x" size={16} /></button>
         </header>
         {onSubmit
           ? <form className="ce-modal-form" onSubmit={onSubmit}>{inner}</form>

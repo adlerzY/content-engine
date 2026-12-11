@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
+import { ProjectFrame } from "@/components/frame";
 
 export default function DeskLayout({ children }: { children: ReactNode }) {
-  return <>{children}</>;
+  return <ProjectFrame projectId="content-engine">{children}</ProjectFrame>;
 }

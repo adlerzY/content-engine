@@ -36,7 +36,23 @@ async function getArticle(projectId: string, id: string): Promise<Article | null
 export async function GET(request: Request, context: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await context.params;
   if (!(await authorizeProject(request, "queue.view", projectId))) return fail("Unauthorized", 401);
+
+  // Detail view: the full text of a single article, fetched on demand.
+  const detailId = new URL(request.url).searchParams.get("id");
+  if (detailId !== null) {
+    if (!validId(detailId)) return fail("شناسه خبر معتبر نیست.");
+    try {
+      const article = await getArticle(projectId, detailId);
+      return article ? Response.json({ ok: true, article }, { headers: NO_STORE }) : fail("خبر پیدا نشد.", 404);
+    } catch (error) {
+      console.error("Project article load failed:", error instanceof Error ? error.message : error);
+      return fail("بارگذاری خبر انجام نشد.", 500);
+    }
+  }
+
   try {
+    // The list intentionally omits the heavy text columns (excerpt + draft body);
+    // they are loaded per article through the detail branch above.
     const rows = await db()`
       SELECT
         COUNT(*) FILTER (WHERE status IN ('discovered', 'pending_review', 'processing', 'processing_failed', 'review_sending', 'scheduled'))::int AS pending_count,
@@ -46,7 +62,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
         COALESCE((
           SELECT json_agg(row_to_json(recent))
           FROM (
-            SELECT id, origin_source_name AS source_name, source_title, source_excerpt, draft_title, draft_body,
+            SELECT id, origin_source_name AS source_name, source_title, draft_title,
                    link, ai_mode, CASE WHEN status = 'discovered' THEN 'processing' ELSE status END AS status,
                    error_message, published_at, published_at_actual, created_at, updated_at
             FROM articles
@@ -87,7 +103,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
     return Response.json({
       ok: true,
       stats: { pending: Number(row.pending_count || 0), published: Number(row.published_count || 0), rejected: Number(row.rejected_count || 0), attention: Number(row.attention_count || 0) },
-      articles: parse<Article[]>(row.articles, []), latestRun: parse<Record<string, unknown> | null>(row.latest_run, null)
+      articles: parse<Array<Partial<Article>>>(row.articles, []), latestRun: parse<Record<string, unknown> | null>(row.latest_run, null)
     }, { headers: NO_STORE });
   } catch (error) {
     console.error("Project queue load failed:", error instanceof Error ? error.message : error);

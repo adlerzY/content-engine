@@ -1,19 +1,21 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, KeyboardEvent } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { ChangeEvent } from "react";
 import { Icon } from "@/components/icons";
-import { Badge, Gate, Modal, Shell, Skeleton, Toast } from "@/components/ui";
+import { Badge, Modal, Shell, Skeleton, Toast } from "@/components/ui";
 import type { Tone } from "@/components/ui";
+import { apiFetch, prefetch, setResource, useResource } from "@/lib/client-api";
 import { useTelegram } from "@/lib/use-telegram";
+import "./desk.css";
 
 type Article = {
   id: string;
   source_title: string;
   source_name?: string | null;
-  source_excerpt: string | null;
+  source_excerpt?: string | null;
   draft_title: string | null;
-  draft_body: string | null;
+  draft_body?: string | null;
   link: string;
   ai_mode: string;
   status: string;
@@ -23,62 +25,53 @@ type Article = {
   created_at: string;
   updated_at: string;
 };
-
-type Stats = { pending: number; published: number; rejected: number; attention: number };
 type LatestRun = {
   status: string;
   scanned_count: number;
-  inserted_count: number;
   drafted_count: number;
-  error_message: string | null;
-  started_at: string;
   finished_at: string | null;
 } | null;
-type Tab = "pending" | "published" | "archive" | "all";
+type QueueList = { articles: Article[]; latestRun: LatestRun };
+type Cat = "review" | "working" | "queued" | "published" | "archive";
 type Action = "save" | "regenerate" | "publish" | "reject" | "restore";
-type View = "list" | "detail";
+type ToastState = { tone: "ok" | "error"; message: string; undoId?: string };
+type Entry = { article: Article; stamp: number };
+type Item = { kind: "group"; key: string; label: string } | { kind: "row"; entry: Entry };
 
 const NARROW_QUERY = "(max-width: 859px)";
-const EMPTY_STATS: Stats = { pending: 0, published: 0, rejected: 0, attention: 0 };
-const PENDING_GROUP = ["discovered", "pending_review", "processing_failed", "review_sending", "processing", "scheduled"];
-const ARCHIVE_GROUP = ["rejected", "superseded", "filtered"];
-const RUN_TONE: Record<string, Tone> = { completed: "ok", failed: "err", running: "info" };
+const EMPTY_ARTICLES: Article[] = [];
 
-const TABS: { key: Tab; label: string }[] = [
-  { key: "pending", label: "صف بررسی" },
-  { key: "published", label: "منتشرشده" },
-  { key: "archive", label: "بایگانی" },
-  { key: "all", label: "همه" }
+const CATS: { key: Cat; label: string; statuses: string[]; empty: string }[] = [
+  { key: "review", label: "برای بررسی", statuses: ["pending_review"], empty: "خبری منتظر تصمیم تو نیست." },
+  { key: "working", label: "در پردازش", statuses: ["processing", "discovered", "processing_failed", "review_sending"], empty: "هیچ خبری در حال پردازش نیست." },
+  { key: "queued", label: "در صف انتشار", statuses: ["scheduled", "publishing"], empty: "صف انتشار خالی است." },
+  { key: "published", label: "منتشرشده", statuses: ["published"], empty: "هنوز خبری منتشر نشده است." },
+  { key: "archive", label: "بایگانی", statuses: ["rejected", "filtered", "superseded"], empty: "بایگانی خالی است." }
 ];
+const CAT_OF: Record<string, Cat> = Object.fromEntries(
+  CATS.flatMap((cat) => cat.statuses.map((status) => [status, cat.key] as [string, Cat]))
+);
 
 const numberFmt = new Intl.NumberFormat("fa-IR");
-const dateFmt = new Intl.DateTimeFormat("fa-IR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const timeFmt = new Intl.DateTimeFormat("fa-IR", { hour: "2-digit", minute: "2-digit" });
+const dateFmt = new Intl.DateTimeFormat("fa-IR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat("fa-IR", { weekday: "long", month: "long", day: "numeric" });
 const fa = (value: number) => numberFmt.format(value);
 
-function formatDate(value: string | null | undefined): string {
-  if (!value) return "زمان نامشخص";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "زمان نامشخص";
-  return new Date().toDateString() === date.toDateString() ? `امروز ${timeFmt.format(date)}` : dateFmt.format(date);
-}
-
-function statusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    discovered: "در صف پردازش",
-    scheduled: "در صف انتشار",
-    pending_review: "در انتظار بررسی",
-    published: "منتشر شده",
-    rejected: "رد شده",
-    filtered: "فیلتر شد",
-    processing_failed: "خطای پردازش",
-    review_sending: "در حال آماده‌سازی",
-    publishing: "در حال انتشار",
-    processing: "در حال پردازش",
-    superseded: "جایگزین شده"
-  };
-  return labels[status] || status;
-}
+const STATUS_LABELS: Record<string, string> = {
+  discovered: "در صف پردازش",
+  scheduled: "در صف انتشار",
+  pending_review: "در انتظار بررسی",
+  published: "منتشر شد",
+  rejected: "رد شد",
+  filtered: "فیلتر شد",
+  processing_failed: "خطای پردازش",
+  review_sending: "در حال آماده‌سازی",
+  publishing: "در حال انتشار",
+  processing: "در حال پردازش",
+  superseded: "جایگزین شد"
+};
+const statusLabel = (status: string) => STATUS_LABELS[status] || status;
 
 function toneOf(status: string): Tone {
   if (status === "published") return "ok";
@@ -88,6 +81,35 @@ function toneOf(status: string): Tone {
   return "neutral";
 }
 
+function stampOf(article: Article, cat: Cat): number {
+  const raw = cat === "review"
+    ? article.published_at || article.created_at
+    : cat === "published"
+      ? article.published_at_actual || article.updated_at
+      : article.updated_at;
+  const time = raw ? new Date(raw).getTime() : 0;
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function startOfDay(ms: number): number {
+  const date = new Date(ms);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+function dayLabel(day: number, today: number): string {
+  if (day <= 0) return "زمان نامشخص";
+  const diff = Math.round((today - day) / 86_400_000);
+  if (diff === 0) return "امروز";
+  if (diff === 1) return "دیروز";
+  return dayFmt.format(new Date(day));
+}
+
+function rowTime(stamp: number): string {
+  if (!stamp) return "";
+  return startOfDay(stamp) === startOfDay(Date.now()) ? timeFmt.format(new Date(stamp)) : dateFmt.format(new Date(stamp));
+}
+
 function haptic(kind: "tap" | "success" | "error") {
   const feedback = window.Telegram?.WebApp?.HapticFeedback;
   if (!feedback) return;
@@ -95,490 +117,510 @@ function haptic(kind: "tap" | "success" | "error") {
   else feedback.notificationOccurred(kind);
 }
 
-const ArticleItem = memo(function ArticleItem({ article, current, onSelect }: {
+function subscribeNarrow(callback: () => void) {
+  const query = window.matchMedia(NARROW_QUERY);
+  query.addEventListener("change", callback);
+  return () => query.removeEventListener("change", callback);
+}
+const getNarrow = () => window.matchMedia(NARROW_QUERY).matches;
+
+const Row = memo(function Row({ article, stamp, current, onSelect, onWarm }: {
   article: Article;
+  stamp: number;
   current: boolean;
   onSelect: (id: string) => void;
+  onWarm: (id: string) => void;
 }) {
+  const tone = toneOf(article.status);
   return (
     <button
       type="button"
-      className={`ce-row${current ? " is-current" : ""}`}
+      id={`dk-row-${article.id}`}
+      className="dk-row"
+      data-tone={tone}
       aria-current={current ? "true" : undefined}
       onClick={() => onSelect(article.id)}
+      onPointerEnter={() => onWarm(article.id)}
+      onFocus={() => onWarm(article.id)}
     >
-      <span className="ce-row-meta">
-        <i className="ce-dot" data-tone={toneOf(article.status)} />
-        <span>{statusLabel(article.status)}</span>
-        <time>{formatDate(article.published_at || article.created_at)}</time>
+      <span className="dk-row-title" dir="auto">{article.draft_title || article.source_title}</span>
+      <span className="dk-row-meta">
+        <i />
+        <span>{article.source_name || "منبع خبری"}</span>
+        <span>·</span>
+        <span className="dk-state">{article.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</span>
+        <time>{rowTime(stamp)}</time>
       </span>
-      <strong>{article.draft_title || article.source_title}</strong>
-      <small>{article.source_name || "منبع خبری"} · {article.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</small>
     </button>
   );
 });
 
 export function DeskClient({ projectId: requestedProjectId }: { projectId?: string } = {}) {
-  const { initData, status: telegramStatus, projectId: routeProjectId } = useTelegram();
+  const { initData, projectId: routeProjectId } = useTelegram();
   const projectId = requestedProjectId || routeProjectId;
-  const apiEndpoint = requestedProjectId
-    ? `/api/projects/${encodeURIComponent(requestedProjectId)}/queue`
-    : "/api/desk";
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<Action | "refresh" | null>(null);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [articles, setArticles] = useState<Article[]>([]);
-  const [stats, setStats] = useState<Stats>(EMPTY_STATS);
-  const [latestRun, setLatestRun] = useState<LatestRun>(null);
-  const [tab, setTab] = useState<Tab>("pending");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [view, setView] = useState<View>("list");
-  const [isNarrow, setIsNarrow] = useState(false);
-  const [confirming, setConfirming] = useState<"publish" | "reject" | "restore" | null>(null);
+  const endpoint = `/api/projects/${encodeURIComponent(projectId)}/queue`;
+  const isNarrow = useSyncExternalStore(subscribeNarrow, getNarrow, () => false);
+
+  const [cat, setCat] = useState<Cat>("review");
+  const [source, setSource] = useState("all");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [view, setView] = useState<"list" | "detail">("list");
+  const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftBody, setDraftBody] = useState("");
-  const [showSource, setShowSource] = useState(false);
-  const listRef = useRef<HTMLElement>(null);
-  const detailRef = useRef<HTMLElement>(null);
-  const listScroll = useRef(0);
+  const [busy, setBusy] = useState<Action | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const pickedRef = useRef(false);
+  const syncedRef = useRef("");
 
+  const list = useResource<QueueList>(
+    initData ? `queue:${projectId}` : null,
+    () => apiFetch<QueueList>(endpoint, { initData, projectId }),
+    15_000
+  );
+  const { reload: reloadList } = list;
+  const articles = list.data?.articles ?? EMPTY_ARTICLES;
+
+  /* Keep the queue fresh without hammering the database. */
   useEffect(() => {
-    const query = window.matchMedia(NARROW_QUERY);
-    const sync = () => setIsNarrow(query.matches);
-    sync();
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
-
-  const loadData = useCallback(async (manual = false) => {
     if (!initData) return;
-    if (manual) setBusy("refresh");
-    else setLoading(true);
-    setError("");
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void reloadList(); }, 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void reloadList(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [initData, reloadList]);
 
-    try {
-      const response = await fetch(apiEndpoint, {
-        method: "GET",
-        headers: { "x-telegram-init-data": initData, "x-project-id": projectId },
-        cache: "no-store"
-      });
-      const result = await response.json() as {
-        ok?: boolean;
-        error?: string;
-        stats?: Stats;
-        articles?: Article[];
-        latestRun?: LatestRun;
-      };
-      if (!response.ok || !result.ok) throw new Error(result.error || "دریافت اطلاعات ناموفق بود.");
-
-      const nextArticles = result.articles || [];
-      setArticles(nextArticles);
-      setStats(result.stats || EMPTY_STATS);
-      setLatestRun(result.latestRun || null);
-      setSelectedId((current) => current && nextArticles.some((article) => article.id === current)
-        ? current
-        : (nextArticles.find((article) => article.status === "pending_review")?.id || nextArticles[0]?.id || null));
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "ارتباط با سرور برقرار نشد.");
-    } finally {
-      setLoading(false);
-      if (manual) setBusy(null);
+  const counts = useMemo(() => {
+    const result: Record<Cat, number> = { review: 0, working: 0, queued: 0, published: 0, archive: 0 };
+    for (const article of articles) {
+      const key = CAT_OF[article.status];
+      if (key) result[key] += 1;
     }
-  }, [apiEndpoint, initData, projectId]);
+    return result;
+  }, [articles]);
 
-  useEffect(() => {
-    if (initData) void loadData(false);
-  }, [initData, loadData]);
-
-  const visibleArticles = useMemo(() => {
-    const normalizedSearch = search.trim().toLocaleLowerCase();
-    return articles.filter((article) => {
-      const matchesTab = tab === "all"
-        || (tab === "pending" && PENDING_GROUP.includes(article.status))
-        || (tab === "published" && article.status === "published")
-        || (tab === "archive" && ARCHIVE_GROUP.includes(article.status));
-      const searchable = `${article.draft_title || ""} ${article.source_title || ""}`.toLocaleLowerCase();
-      return matchesTab && (!normalizedSearch || searchable.includes(normalizedSearch));
-    });
-  }, [articles, search, tab]);
-
-  const selectedArticle = useMemo(
-    () => articles.find((article) => article.id === selectedId) || null,
-    [articles, selectedId]
+  const attention = useMemo(
+    () => articles.filter((article) => article.status === "processing_failed" || article.status === "review_sending").length,
+    [articles]
   );
 
   useEffect(() => {
-    setDraftTitle(selectedArticle?.draft_title || selectedArticle?.source_title || "");
-    setDraftBody(selectedArticle?.draft_body || selectedArticle?.source_excerpt || "");
-    setShowSource(false);
-  }, [selectedId, selectedArticle?.updated_at]);
+    if (pickedRef.current || !list.data) return;
+    pickedRef.current = true;
+    if (counts.review === 0) {
+      const first = CATS.find((item) => counts[item.key] > 0);
+      if (first) setCat(first.key);
+    }
+  }, [list.data, counts]);
+
+  const sourceNames = useMemo(
+    () => [...new Set(articles.map((article) => article.source_name).filter((name): name is string => Boolean(name)))],
+    [articles]
+  );
+
+  const visible = useMemo<Entry[]>(() => {
+    const needle = deferredSearch.trim().toLocaleLowerCase();
+    return articles
+      .filter((article) => {
+        if (CAT_OF[article.status] !== cat) return false;
+        if (source !== "all" && article.source_name !== source) return false;
+        if (!needle) return true;
+        return `${article.draft_title || ""} ${article.source_title || ""}`.toLocaleLowerCase().includes(needle);
+      })
+      .map((article) => ({ article, stamp: stampOf(article, cat) }))
+      .sort((a, b) => b.stamp - a.stamp);
+  }, [articles, cat, source, deferredSearch]);
+
+  const items = useMemo<Item[]>(() => {
+    const result: Item[] = [];
+    const today = startOfDay(Date.now());
+    let lastDay = -1;
+    for (const entry of visible) {
+      const day = entry.stamp ? startOfDay(entry.stamp) : 0;
+      if (day !== lastDay) {
+        lastDay = day;
+        result.push({ kind: "group", key: `g${day}`, label: dayLabel(day, today) });
+      }
+      result.push({ kind: "row", entry });
+    }
+    return result;
+  }, [visible]);
+
+  const selected = useMemo(() => articles.find((article) => article.id === selectedId) ?? null, [articles, selectedId]);
+
+  const detailKey = (id: string) => `article:${projectId}:${id}`;
+  const detail = useResource<Article>(
+    initData && selectedId ? detailKey(selectedId) : null,
+    () => apiFetch<{ article: Article }>(`${endpoint}?id=${selectedId}`, { initData, projectId }).then((result) => result.article),
+    30_000
+  );
+  const full = detail.data;
+  const { reload: reloadDetail } = detail;
+
+  /* Refresh the open article once whenever the list reports a newer version. */
+  useEffect(() => {
+    if (!selected || !full) return;
+    if (new Date(full.updated_at).getTime() === new Date(selected.updated_at).getTime()) return;
+    const signature = `${selected.id}:${selected.updated_at}`;
+    if (syncedRef.current === signature) return;
+    syncedRef.current = signature;
+    void reloadDetail();
+  }, [selected, full, reloadDetail]);
+
+  useEffect(() => { setEditing(false); }, [selectedId]);
+
+  /* Desktop always shows something; mobile waits for a tap. */
+  useEffect(() => {
+    if (isNarrow) return;
+    if (!visible.some((entry) => entry.article.id === selectedId)) setSelectedId(visible[0]?.article.id ?? null);
+  }, [visible, selectedId, isNarrow]);
 
   useEffect(() => {
-    detailRef.current?.scrollTo({ top: 0 });
-  }, [selectedId]);
+    if (isNarrow || !selectedId) return;
+    document.getElementById(`dk-row-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, isNarrow]);
+
+  useEffect(() => { if (view === "detail" && !selected) setView("list"); }, [view, selected]);
 
   const openArticle = useCallback((id: string) => {
     haptic("tap");
     setSelectedId(id);
-    if (window.matchMedia(NARROW_QUERY).matches) {
-      listScroll.current = listRef.current?.scrollTop ?? 0;
-      setView("detail");
-    }
+    if (window.matchMedia(NARROW_QUERY).matches) setView("detail");
   }, []);
-
   const closeDetail = useCallback(() => setView("list"), []);
-
-  useEffect(() => {
-    if (!isNarrow) return;
-    if (view === "detail") detailRef.current?.scrollTo({ top: 0 });
-    else listRef.current?.scrollTo({ top: listScroll.current });
-  }, [view, isNarrow]);
-
-  useEffect(() => {
-    if (view === "detail" && !selectedArticle) setView("list");
-  }, [view, selectedArticle]);
 
   useEffect(() => {
     const back = window.Telegram?.WebApp?.BackButton;
     if (!back || !isNarrow || view !== "detail") return;
     back.show();
     back.onClick(closeDetail);
-    return () => {
-      back.offClick(closeDetail);
-      back.hide();
+    return () => { back.offClick(closeDetail); back.hide(); };
+  }, [isNarrow, view, closeDetail]);
+
+  const warm = useCallback((id: string) => {
+    if (!initData) return;
+    prefetch(`article:${projectId}:${id}`, () =>
+      apiFetch<{ article: Article }>(`${endpoint}?id=${id}`, { initData, projectId }).then((result) => result.article)
+    );
+  }, [initData, projectId, endpoint]);
+
+  /* j / k move through the list, "/" focuses search (desktop). */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const typing = Boolean(target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable));
+      if (event.key === "/" && !typing) { event.preventDefault(); searchRef.current?.focus(); return; }
+      if (typing || confirming || editing) return;
+      const move = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
+      if (!move) return;
+      event.preventDefault();
+      const index = visible.findIndex((entry) => entry.article.id === selectedId);
+      const next = visible[Math.min(visible.length - 1, Math.max(0, index + move))];
+      if (next) setSelectedId(next.article.id);
     };
-  }, [isNarrow, view, closeDetail, initData]);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, selectedId, confirming, editing]);
 
-  const applyResult = (article: Article, action: Action, previousStatus?: string) => {
-    const finishing = action === "publish" || action === "reject";
-    const next = finishing
-      ? articles.find((item) => item.id !== article.id && item.status === "pending_review")
-      : undefined;
-
-    setArticles((current) => current.map((item) => item.id === article.id ? { ...article, source_name: article.source_name || item.source_name } : item));
-
-    if (action === "publish") {
-      const done = article.status === "published";
-      setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), published: done ? current.published + 1 : current.published }));
-      setNotice(done ? "خبر با موفقیت در کانال منتشر شد." : "خبر در صف انتشار قرار گرفت و طبق محدودیت مقصدها ارسال می‌شود.");
-    } else if (action === "reject") {
-      setStats((current) => ({ ...current, pending: Math.max(0, current.pending - 1), rejected: current.rejected + 1 }));
-      setNotice("خبر به بایگانی منتقل شد.");
-    } else if (action === "restore") {
-      setStats((current) => ({
-        ...current,
-        pending: current.pending + 1,
-        rejected: previousStatus === "rejected" ? Math.max(0, current.rejected - 1) : current.rejected,
-        published: previousStatus === "published" ? Math.max(0, current.published - 1) : current.published
-      }));
-      setTab("pending");
-      setNotice("خبر به صف بررسی برگشت؛ انتشار خودکار انجام نمی‌شود.");
-    } else if (action === "regenerate") {
-      setNotice("پیش‌نویس تازه آماده شد.");
-    } else {
-      setNotice("تغییرات ذخیره شد.");
-    }
-
-    if (finishing) {
-      setSelectedId(next ? next.id : article.id);
-      setView("list");
-    }
-  };
-
-  const runAction = async (action: Action) => {
-    setConfirming(null);
-    if (!selectedArticle || !initData || busy) return;
-
+  const perform = async (action: Action, id: string, payload?: { title: string; body: string }, nextId?: string | null): Promise<boolean> => {
+    if (!initData || busy) return false;
     setBusy(action);
-    setError("");
-    setNotice("");
+    setToast(null);
     try {
-      const response = await fetch(apiEndpoint, {
+      const result = await apiFetch<{ article: Article }>(endpoint, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-telegram-init-data": initData,
-          "x-project-id": projectId
-        },
-        body: JSON.stringify({
-          action,
-          articleId: selectedArticle.id,
-          title: draftTitle,
-          body: draftBody
-        }),
-        cache: "no-store"
+        initData,
+        projectId,
+        body: { action, articleId: id, title: payload?.title, body: payload?.body }
       });
-      const result = await response.json() as { ok?: boolean; error?: string; article?: Article };
-      if (!response.ok || !result.ok || !result.article) throw new Error(result.error || "عملیات انجام نشد.");
-      applyResult(result.article, action, selectedArticle.status);
+      const article = result.article;
+      list.mutate((previous) => previous
+        ? { ...previous, articles: previous.articles.map((item) => item.id === article.id ? { ...item, ...article } : item) }
+        : previous);
+      setResource(detailKey(article.id), article);
       haptic("success");
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "عملیات انجام نشد.");
+
+      if (action === "publish") {
+        setToast({ tone: "ok", message: article.status === "published" ? "خبر با موفقیت منتشر شد." : "خبر در صف انتشار قرار گرفت و طبق محدودیت مقصدها ارسال می‌شود." });
+      } else if (action === "reject") {
+        setToast({ tone: "ok", message: "خبر به بایگانی رفت.", undoId: article.id });
+      } else if (action === "restore") {
+        setCat("review");
+        setSelectedId(article.id);
+        setToast({ tone: "ok", message: "خبر به صف بررسی برگشت؛ انتشار خودکار انجام نمی‌شود." });
+      } else if (action === "regenerate") {
+        setToast({ tone: "ok", message: "پیش‌نویس تازه آماده شد." });
+      } else {
+        setToast({ tone: "ok", message: "تغییرات ذخیره شد." });
+      }
+
+      if (action === "publish" || action === "reject") {
+        setSelectedId(nextId ?? article.id);
+        setView("list");
+      }
+      if (action !== "restore") setEditing(false);
+      return true;
+    } catch (reason) {
+      setToast({ tone: "error", message: reason instanceof Error ? reason.message : "عملیات انجام نشد." });
       haptic("error");
+      return false;
     } finally {
       setBusy(null);
     }
   };
 
-  const requestAction = (action: Action) => {
-    if (!selectedArticle || !initData || busy) return;
-    if (action === "publish" || action === "reject" || action === "restore") {
-      haptic("tap");
-      setConfirming(action);
-      return;
-    }
-    void runAction(action);
+  const neighbourOf = (id: string): string | null => {
+    const index = visible.findIndex((entry) => entry.article.id === id);
+    return visible[index + 1]?.article.id ?? visible[index - 1]?.article.id ?? null;
   };
 
-  const savedTitle = selectedArticle?.draft_title || selectedArticle?.source_title || "";
-  const savedBody = selectedArticle?.draft_body || selectedArticle?.source_excerpt || "";
-  const dirty = draftTitle !== savedTitle || draftBody !== savedBody;
-  const editable = selectedArticle?.status === "pending_review";
-  const canRestore = selectedArticle?.status === "rejected" || selectedArticle?.status === "published";
-  const tabCounts: Record<Tab, number | null> = {
-    pending: stats.pending,
-    published: stats.published,
-    archive: stats.rejected,
-    all: null
+  const startEdit = () => {
+    if (!full && !selected) return;
+    setDraftTitle(full?.draft_title || full?.source_title || selected?.draft_title || selected?.source_title || "");
+    setDraftBody(full?.draft_body || full?.source_excerpt || "");
+    setEditing(true);
   };
 
-  if (telegramStatus === "outside") return <Gate />;
+  const currentTitle = full?.draft_title || full?.source_title || selected?.draft_title || selected?.source_title || "";
+  const currentBody = full?.draft_body || full?.source_excerpt || "";
+  const reviewable = selected?.status === "pending_review";
+  const restorable = selected?.status === "rejected" || selected?.status === "published";
+  const draftValid = draftTitle.trim().length > 0 && draftTitle.length <= 180 && draftBody.trim().length > 0 && draftBody.length <= 2800;
+  const publishPayload = editing ? { title: draftTitle, body: draftBody } : { title: currentTitle, body: currentBody };
+  const canPublish = Boolean(publishPayload.title.trim() && publishPayload.body.trim()) && (!editing || draftValid);
+  const activeCat = CATS.find((item) => item.key === cat);
+
+  const refreshButton = (
+    <button type="button" className={`ce-icon-btn${list.validating ? " is-spinning" : ""}`} onClick={() => void reloadList()} disabled={!initData} aria-label="تازه‌سازی">
+      <Icon name="refresh" size={17} />
+    </button>
+  );
 
   return (
     <Shell
       title="میز خبر"
-      flush
-      busy={loading || busy !== null}
+      busy={list.loading || list.validating || busy !== null}
       barHidden={isNarrow && view === "detail"}
-      actions={
-        <button
-          type="button"
-          className={`ce-icon-btn${busy === "refresh" ? " is-spinning" : ""}`}
-          onClick={() => void loadData(true)}
-          disabled={busy !== null || !initData}
-          aria-label="تازه‌سازی"
-        >
-          <Icon name="refresh" size={15} />
-        </button>
-      }
+      actions={refreshButton}
     >
-      <div className="ce-desk" data-view={view}>
-        <section className="ce-desk-list" ref={listRef} aria-label="فهرست خبرها">
-          <div className="ce-list-head">
-            <label className="ce-search">
-              <Icon name="search" size={15} />
-              <input
-                type="search"
-                value={search}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)}
-                placeholder="جست‌وجو در عنوان خبر"
-                enterKeyHint="search"
-              />
-            </label>
-            <p className="ce-run">
-              {latestRun && <i className="ce-dot" data-tone={RUN_TONE[latestRun.status] || "info"} />}
-              <span>{latestRun?.finished_at ? `آخرین بررسی منبع ${formatDate(latestRun.finished_at)}` : "هنوز بررسی انجام نشده"}</span>
-              {stats.attention > 0 && (
-                <button type="button" className="ce-run-warn" onClick={() => setTab("pending")}>
-                  {fa(stats.attention)} مورد نیازمند توجه
-                </button>
+      <div className="dk" data-view={view}>
+        <section className="dk-list" aria-label="فهرست خبرها">
+          <div className="dk-head">
+            <div className="dk-tools">
+              <label className="dk-search">
+                <Icon name="search" size={18} />
+                <input
+                  ref={searchRef}
+                  type="search"
+                  value={search}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)}
+                  placeholder="جست‌وجو در عنوان‌ها"
+                  enterKeyHint="search"
+                />
+                <kbd>/</kbd>
+              </label>
+              {sourceNames.length > 1 && (
+                <label className="dk-select">
+                  <select value={source} onChange={(event) => setSource(event.target.value)} aria-label="فیلتر منبع">
+                    <option value="all">همه منابع</option>
+                    {sourceNames.map((name) => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                  <Icon name="down" size={14} />
+                </label>
               )}
-            </p>
+            </div>
+            <div className="dk-filters" role="tablist" aria-label="دسته‌بندی خبرها">
+              {CATS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="tab"
+                  className="dk-chip"
+                  aria-selected={cat === item.key}
+                  data-alert={item.key === "working" && attention > 0 ? "true" : undefined}
+                  onClick={() => setCat(item.key)}
+                >
+                  {item.label}
+                  <em>{fa(counts[item.key])}</em>
+                </button>
+              ))}
+            </div>
           </div>
 
-          <nav className="ce-tabs ce-tabs-sticky" role="tablist" aria-label="فیلتر خبرها">
-            {TABS.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                className="ce-tab"
-                aria-selected={tab === item.key}
-                onClick={() => setTab(item.key)}
-              >
-                <span>{item.label}</span>
-                {tabCounts[item.key] !== null && <em>{fa(tabCounts[item.key] as number)}</em>}
-              </button>
-            ))}
-          </nav>
-
-          <div className="ce-rows">
-            {loading ? (
-              <Skeleton rows={5} />
-            ) : visibleArticles.length === 0 ? (
-              <div className="ce-void">
-                <b>خبری در این بخش نیست</b>
-                <p>با دریافت خبر جدید، این فهرست به‌روزرسانی می‌شود.</p>
+          <div className="dk-scroll">
+            {!initData || list.loading ? (
+              <Skeleton rows={6} />
+            ) : list.error && !list.data ? (
+              <div className="dk-empty">
+                <b>بارگذاری انجام نشد</b>
+                <p>{list.error}</p>
+                <button type="button" className="ce-btn ce-btn-sm" onClick={() => void reloadList()}>تلاش مجدد</button>
+              </div>
+            ) : items.length === 0 ? (
+              <div className="dk-empty">
+                <b>{search.trim() ? "نتیجه‌ای پیدا نشد" : activeCat?.empty}</b>
+                <p>{search.trim() ? "عبارت دیگری را جست‌وجو کن یا فیلتر منبع را بردار." : "با رسیدن خبر جدید این فهرست خودکار به‌روز می‌شود."}</p>
               </div>
             ) : (
-              visibleArticles.map((article) => (
-                <ArticleItem key={article.id} article={article} current={selectedId === article.id} onSelect={openArticle} />
-              ))
+              items.map((item) =>
+                item.kind === "group" ? (
+                  <div className="dk-group" key={item.key}>{item.label}</div>
+                ) : (
+                  <Row
+                    key={item.entry.article.id}
+                    article={item.entry.article}
+                    stamp={item.entry.stamp}
+                    current={selectedId === item.entry.article.id}
+                    onSelect={openArticle}
+                    onWarm={warm}
+                  />
+                )
+              )
             )}
           </div>
 
-          <footer className="ce-list-foot">
-            <span>منابع خبری</span>
+          <footer className="dk-foot">
+            <span>{fa(visible.length)} خبر</span>
             <span>
-              {latestRun
-                ? `آخرین چرخه: ${fa(latestRun.scanned_count)} خبر بررسی، ${fa(latestRun.drafted_count)} پیش‌نویس`
+              {list.data?.latestRun
+                ? `آخرین چرخه: ${fa(list.data.latestRun.scanned_count)} بررسی · ${fa(list.data.latestRun.drafted_count)} پیش‌نویس`
                 : "در انتظار اولین چرخه"}
             </span>
           </footer>
         </section>
 
-        <section className="ce-desk-detail" ref={detailRef} aria-label="بازبینی خبر">
-          {!selectedArticle ? (
-            <div className="ce-void">
-              <Icon name="news" size={20} />
+        <section className="dk-detail" aria-label="بازبینی خبر">
+          {!selected ? (
+            <div className="dk-void">
+              <Icon name="inbox" size={26} />
               <b>یک خبر را انتخاب کن</b>
               <p>پیش‌نویس، منبع و ابزارهای انتشار اینجا نمایش داده می‌شوند.</p>
             </div>
           ) : (
             <>
-              <header className="ce-dhead">
-                <button type="button" className="ce-icon-btn ce-back" onClick={closeDetail} aria-label="بازگشت به فهرست">
-                  <Icon name="chevron" size={16} />
+              <header className="dk-dhead">
+                <button type="button" className="ce-icon-btn dk-back" onClick={closeDetail} aria-label="بازگشت به فهرست">
+                  <Icon name="chevron" size={18} />
                 </button>
-                <h2>بازبینی خبر</h2>
-                <Badge tone={toneOf(selectedArticle.status)} dot>{statusLabel(selectedArticle.status)}</Badge>
-                <a className="ce-source-link" href={selectedArticle.link} target="_blank" rel="noreferrer">
-                  منبع اصلی <Icon name="external" size={13} />
+                <Badge tone={toneOf(selected.status)} dot>{statusLabel(selected.status)}</Badge>
+                <a className="dk-link" href={selected.link} target="_blank" rel="noreferrer noopener">
+                  منبع اصلی <Icon name="external" size={15} />
                 </a>
               </header>
 
-              <div className="ce-dbody">
-                <p className="ce-byline">
-                  <b>{selectedArticle.source_name || "منبع خبری"}</b>
-                  <time>{formatDate(selectedArticle.published_at || selectedArticle.created_at)}</time>
-                </p>
-                <p className="ce-origin" dir="auto">{selectedArticle.source_title}</p>
+              <div className="dk-dscroll">
+                <article className="dk-article" key={selected.id}>
+                  <p className="dk-kicker">
+                    <b>{selected.source_name || "منبع خبری"}</b>
+                    <span>{selected.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</span>
+                    <time>{rowTime(stampOf(selected, CAT_OF[selected.status] ?? "review"))}</time>
+                  </p>
 
-                <div className="ce-seg-row">
-                  <div className="ce-seg" role="tablist">
-                    <button type="button" role="tab" aria-selected={!showSource} onClick={() => setShowSource(false)}>پیش‌نویس فارسی</button>
-                    <button type="button" role="tab" aria-selected={showSource} onClick={() => setShowSource(true)}>متن دریافتی</button>
-                  </div>
-                  <span className="ce-mode">
-                    {!showSource && selectedArticle.ai_mode === "gemini" ? "تولیدشده با AI" : "متن اصلی منبع"}
-                  </span>
-                </div>
-
-                {showSource ? (
-                  <div className="ce-src">
-                    <span className="ce-help">عنوان اصلی</span>
-                    <h3 dir="auto">{selectedArticle.source_title}</h3>
-                    <span className="ce-help">خلاصهٔ فید</span>
-                    <p dir="auto">{selectedArticle.source_excerpt || "متن خلاصه‌ای از فید دریافت نشده است."}</p>
-                  </div>
-                ) : (
-                  <div className="ce-fields">
-                    <label className="ce-field">
-                      <span className="ce-label-row">
-                        <span className="ce-label">عنوان انتشار</span>
-                        {editable && <small className="ce-count" data-warn={draftTitle.length > 160}>{fa(draftTitle.length)}/{fa(180)}</small>}
-                      </span>
-                      <textarea
-                        className="ce-textarea ce-input-title"
-                        dir="auto"
-                        rows={2}
-                        maxLength={180}
-                        value={draftTitle}
-                        readOnly={!editable}
-                        enterKeyHint="done"
-                        onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === "Enter") event.preventDefault(); }}
-                        onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setDraftTitle(event.target.value.replace(/\s*\n+\s*/g, " "))}
-                      />
-                    </label>
-                    <label className="ce-field">
-                      <span className="ce-label-row">
-                        <span className="ce-label">متن خبر</span>
-                        {editable && <small className="ce-count" data-warn={draftBody.length > 2500}>{fa(draftBody.length)}/{fa(2800)}</small>}
-                      </span>
-                      <textarea
-                        className="ce-textarea ce-input-body"
-                        dir="auto"
-                        rows={9}
-                        maxLength={2800}
-                        value={draftBody}
-                        readOnly={!editable}
-                        onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setDraftBody(event.target.value)}
-                      />
-                    </label>
-
-                    {editable && (
-                      <div className="ce-tools">
-                        <span className="ce-hint" hidden={!dirty}><i />تغییرات ذخیره‌نشده</span>
-                        <div className="ce-tools-group">
-                          <button type="button" className="ce-btn ce-btn-sm" onClick={() => requestAction("regenerate")} disabled={busy !== null}>
-                            {busy === "regenerate" ? <span className="ce-spin" /> : <Icon name="spark" size={14} />}
-                            بازنویسی با AI
-                          </button>
-                          <button type="button" className="ce-btn ce-btn-sm" onClick={() => requestAction("save")} disabled={busy !== null || !dirty}>
-                            {busy === "save" && <span className="ce-spin" />}
-                            ذخیره
-                          </button>
+                  {editing ? (
+                    <div className="dk-edit">
+                      <div>
+                        <div className="dk-edit-head">
+                          <span>عنوان انتشار</span>
+                          <small className="dk-count" data-warn={draftTitle.length > 160}>{fa(draftTitle.length)}/{fa(180)}</small>
                         </div>
+                        <textarea
+                          className="ce-textarea dk-edit-title"
+                          dir="auto"
+                          rows={2}
+                          maxLength={180}
+                          value={draftTitle}
+                          enterKeyHint="done"
+                          autoFocus
+                          onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
+                          onChange={(event) => setDraftTitle(event.target.value.replace(/\s*\n+\s*/g, " "))}
+                        />
                       </div>
-                    )}
-                  </div>
-                )}
+                      <div>
+                        <div className="dk-edit-head">
+                          <span>متن خبر</span>
+                          <small className="dk-count" data-warn={draftBody.length > 2500}>{fa(draftBody.length)}/{fa(2800)}</small>
+                        </div>
+                        <textarea
+                          className="ce-textarea dk-edit-body"
+                          dir="auto"
+                          rows={10}
+                          maxLength={2800}
+                          value={draftBody}
+                          onChange={(event) => setDraftBody(event.target.value)}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <h2 className="dk-title" dir="auto">{currentTitle}</h2>
+                      {detail.loading ? (
+                        <div className="dk-body-skel" aria-hidden="true">
+                          <i className="ce-skel" style={{ width: "96%", height: 14 }} />
+                          <i className="ce-skel" style={{ width: "88%", height: 14 }} />
+                          <i className="ce-skel" style={{ width: "92%", height: 14 }} />
+                          <i className="ce-skel" style={{ width: "54%", height: 14 }} />
+                        </div>
+                      ) : (
+                        <div className="dk-body" dir="auto">{currentBody || "برای این خبر هنوز متنی ثبت نشده است."}</div>
+                      )}
+                      {full && (
+                        <details className="dk-origin">
+                          <summary>متن اصلی منبع <Icon name="down" size={16} /></summary>
+                          <h3 dir="auto">{full.source_title}</h3>
+                          <p dir="auto">{full.source_excerpt || "خلاصه‌ای از فید دریافت نشده است."}</p>
+                        </details>
+                      )}
+                    </>
+                  )}
 
-                {selectedArticle.error_message && (
-                  <div className="ce-note-box ce-note-err">
-                    <Icon name="alert" size={14} />
-                    <span>{selectedArticle.error_message}</span>
-                  </div>
-                )}
+                  {(full?.error_message || selected.error_message) && (
+                    <div className="dk-note">
+                      <Icon name="alert" size={15} />
+                      <span>{full?.error_message || selected.error_message}</span>
+                    </div>
+                  )}
+                </article>
               </div>
 
-              {editable ? (
-                <footer className="ce-bar">
-                  <button
-                    type="button"
-                    className="ce-btn ce-btn-primary"
-                    onClick={() => requestAction("publish")}
-                    disabled={busy !== null || !draftTitle.trim() || !draftBody.trim()}
-                    aria-busy={busy === "publish"}
-                  >
+              {reviewable && !editing ? (
+                <footer className="dk-bar">
+                  <button type="button" className="ce-btn ce-btn-primary" disabled={busy !== null || detail.loading || !canPublish} aria-busy={busy === "publish"} onClick={() => { haptic("tap"); setConfirming(true); }}>
                     {busy === "publish" && <span className="ce-spin" />}
-                    انتشار در کانال
+                    انتشار
                   </button>
-                  <button
-                    type="button"
-                    className="ce-btn ce-btn-danger"
-                    onClick={() => requestAction("reject")}
-                    disabled={busy !== null}
-                    aria-busy={busy === "reject"}
-                  >
-                    {busy === "reject" && <span className="ce-spin" />}
-                    رد خبر
+                  <button type="button" className="ce-btn" title="ویرایش" aria-label="ویرایش" disabled={busy !== null || detail.loading} onClick={startEdit}>
+                    <Icon name="edit" size={17} /><span className="dk-btn-label">ویرایش</span>
+                  </button>
+                  <button type="button" className="ce-btn" title="بازنویسی با AI" aria-label="بازنویسی با AI" disabled={busy !== null} onClick={() => void perform("regenerate", selected.id)}>
+                    {busy === "regenerate" ? <span className="ce-spin" /> : <Icon name="spark" size={17} />}<span className="dk-btn-label">بازنویسی</span>
+                  </button>
+                  <button type="button" className="ce-btn ce-btn-danger" title="رد خبر" aria-label="رد خبر" disabled={busy !== null} onClick={() => void perform("reject", selected.id, undefined, neighbourOf(selected.id))}>
+                    {busy === "reject" ? <span className="ce-spin" /> : <Icon name="trash" size={17} />}<span className="dk-btn-label">رد</span>
                   </button>
                 </footer>
-              ) : canRestore ? (
-                <footer className="ce-bar">
-                  <button
-                    type="button"
-                    className="ce-btn ce-btn-primary"
-                    onClick={() => requestAction("restore")}
-                    disabled={busy !== null}
-                    aria-busy={busy === "restore"}
-                  >
-                    {busy === "restore" ? <span className="ce-spin" /> : <Icon name="undo" size={14} />}
-                    {selectedArticle.status === "rejected" ? "بازگردانی به صف بررسی" : "بررسی و انتشار مجدد"}
+              ) : reviewable && editing ? (
+                <footer className="dk-bar">
+                  <button type="button" className="ce-btn ce-btn-primary" disabled={busy !== null || !draftValid} aria-busy={busy === "save"} onClick={() => void perform("save", selected.id, { title: draftTitle, body: draftBody })}>
+                    {busy === "save" && <span className="ce-spin" />}
+                    ذخیره
                   </button>
-                  <span className="ce-bar-note">
-                    {selectedArticle.status === "published" ? `منتشرشده در ${formatDate(selectedArticle.published_at_actual)}` : "این خبر رد شده اما حذف نشده است."}
-                  </span>
+                  <button type="button" className="ce-btn" disabled={busy !== null} onClick={() => setEditing(false)}>انصراف</button>
+                </footer>
+              ) : restorable ? (
+                <footer className="dk-bar">
+                  <button type="button" className="ce-btn ce-btn-primary" disabled={busy !== null} aria-busy={busy === "restore"} onClick={() => void perform("restore", selected.id)}>
+                    {busy === "restore" ? <span className="ce-spin" /> : <Icon name="undo" size={17} />}
+                    {selected.status === "rejected" ? "بازگردانی به صف بررسی" : "بررسی و انتشار مجدد"}
+                  </button>
                 </footer>
               ) : (
-                <footer className="ce-bar is-note">
-                  <span className="ce-bar-note">
-                    {selectedArticle.status === "published" && <Icon name="check" size={15} />}
-                    {statusLabel(selectedArticle.status)}
-                  </span>
+                <footer className="dk-bar">
+                  <span className="dk-bar-note">{statusLabel(selected.status)}</span>
                 </footer>
               )}
             </>
@@ -586,46 +628,39 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
         </section>
       </div>
 
-      {(error || notice) && (
+      {toast && (
         <Toast
-          tone={error ? "error" : "ok"}
-          message={error || notice}
-          onClose={() => { setError(""); setNotice(""); }}
+          tone={toast.tone}
+          message={toast.message}
+          onClose={() => setToast(null)}
+          action={toast.undoId ? { label: "بازگردانی", onClick: () => void perform("restore", toast.undoId as string) } : undefined}
         />
       )}
 
       <Modal
-        open={Boolean(confirming && selectedArticle)}
-        onClose={() => setConfirming(null)}
+        open={confirming && Boolean(selected)}
+        onClose={() => setConfirming(false)}
         size="sm"
-        title={
-          confirming === "publish"
-            ? "این نسخه در کانال منتشر شود؟"
-            : confirming === "reject"
-              ? "این خبر از صف بررسی خارج شود؟"
-              : "این خبر دوباره وارد صف بررسی شود؟"
-        }
+        title="این نسخه منتشر شود؟"
         footer={
           <>
-            <button type="button" className="ce-btn" onClick={() => setConfirming(null)}>انصراف</button>
+            <button type="button" className="ce-btn" onClick={() => setConfirming(false)}>انصراف</button>
             <button
               type="button"
-              className={`ce-btn ${confirming === "reject" ? "ce-btn-danger-solid" : "ce-btn-primary"}`}
-              onClick={() => { if (confirming) void runAction(confirming); }}
+              className="ce-btn ce-btn-primary"
+              onClick={() => {
+                if (!selected) return;
+                setConfirming(false);
+                void perform("publish", selected.id, publishPayload, neighbourOf(selected.id));
+              }}
             >
-              {confirming === "publish" ? "انتشار در کانال" : confirming === "reject" ? "رد خبر" : "بازگردانی به صف بررسی"}
+              انتشار
             </button>
           </>
         }
       >
-        <p className="ce-quote" dir="auto">{draftTitle || selectedArticle?.source_title}</p>
-        <p className="ce-help">
-          {confirming === "publish"
-            ? "پس از انتشار، پست قبلی در کانال باقی می‌ماند."
-            : confirming === "reject"
-              ? "خبر حذف نمی‌شود و در بایگانی باقی می‌ماند؛ هر زمان بتوانی آن را بازگردانی."
-              : "خبر فقط به صف بررسی برمی‌گردد و خودکار منتشر نمی‌شود. پس از بازبینی می‌توانی آن را منتشر کنی."}
-        </p>
+        <p className="ce-quote" dir="auto">{publishPayload.title}</p>
+        <p className="ce-help">پس از انتشار، پست در مقصدهای تعیین‌شده ارسال می‌شود و حذف خودکار ندارد.</p>
       </Modal>
     </Shell>
   );

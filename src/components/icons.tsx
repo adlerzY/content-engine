@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 export type IconName =
   | "search" | "refresh" | "external" | "spark" | "check" | "x" | "chevron" | "alert"
   | "menu" | "news" | "rss" | "cpu" | "sliders" | "grid" | "plus" | "trash" | "edit"
-  | "lock" | "forward" | "layers" | "send" | "users" | "power" | "key" | "undo" | "archive";
+  | "lock" | "forward" | "layers" | "send" | "users" | "power" | "key" | "undo" | "archive"
+  | "inbox" | "clock" | "image" | "more" | "down";
 
 const PATHS: Record<IconName, ReactNode> = {
   search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></>,
@@ -31,12 +32,17 @@ const PATHS: Record<IconName, ReactNode> = {
   power: <><path d="M12 3.5v8" /><path d="M7 6.8a7.5 7.5 0 1 0 10 0" /></>,
   key: <><circle cx="8" cy="15" r="3.5" /><path d="m10.5 12.5 9-9M16 7l2.5 2.5M13.5 9.5 15 11" /></>,
   undo: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
-  archive: <><rect x="3.5" y="4.5" width="17" height="4" rx="1" /><path d="M5 8.5V18a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V8.5M10 12.5h4" /></>
+  archive: <><rect x="3.5" y="4.5" width="17" height="4" rx="1" /><path d="M5 8.5V18a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V8.5M10 12.5h4" /></>,
+  inbox: <><path d="M4 13.5 6.5 5h11L20 13.5" /><path d="M4 13.5V18a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 18v-4.5h-4.2a2 2 0 0 1-1.8 1.2h-4a2 2 0 0 1-1.8-1.2H4Z" /></>,
+  clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
+  image: <><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="m4 17 5-5 4 4 2.5-2.5L20 17" /></>,
+  more: <><circle cx="5.5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="18.5" cy="12" r="1.2" /></>,
+  down: <path d="m6 9 6 6 6-6" />
 };
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flex: "none" }}>
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" style={{ flex: "none" }}>
       {PATHS[name]}
     </svg>
   );

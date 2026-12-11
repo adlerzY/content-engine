@@ -18,25 +18,29 @@ export function projectIdFromRequest(request: Request): string {
 }
 
 export async function resolveProjectAccess(userId: number, projectId: string): Promise<ProjectAccess | null> {
-  const projectRows = await db()`
-    SELECT id, created_by, status
-    FROM workspace_projects
-    WHERE id = ${projectId}
-    LIMIT 1
-  ` as unknown as Array<{ id: string; created_by: number | string | null; status: string }>;
+  // The three lookups are independent, so they run concurrently instead of
+  // as three sequential Neon round trips on every API request.
+  const [projectRows, workspaceAdmin, memberRows] = await Promise.all([
+    db()`
+      SELECT id, created_by, status
+      FROM workspace_projects
+      WHERE id = ${projectId}
+      LIMIT 1
+    ` as unknown as Promise<Array<{ id: string; created_by: number | string | null; status: string }>>,
+    getAdmin(userId),
+    db()`
+      SELECT display_name, role
+      FROM project_members
+      WHERE project_id = ${projectId}
+        AND telegram_user_id = ${userId}
+        AND enabled = TRUE
+      LIMIT 1
+    ` as unknown as Promise<Array<{ display_name: string; role: string }>>
+  ]);
+
   const project = projectRows[0];
   if (!project || project.status === "archived") return null;
-
-  const workspaceAdmin = await getAdmin(userId);
-  const rows = await db()`
-    SELECT display_name, role
-    FROM project_members
-    WHERE project_id = ${projectId}
-      AND telegram_user_id = ${userId}
-      AND enabled = TRUE
-    LIMIT 1
-  ` as unknown as Array<{ display_name: string; role: string }>;
-  const member = rows[0];
+  const member = memberRows[0];
 
   if (member?.role === "owner") {
     return { id: userId, projectId, role: "owner", displayName: member.display_name || String(userId), workspaceRole: workspaceAdmin?.role || null };

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
-import { TelegramScript } from "@/app/desk/telegram-script";
+import Script from "next/script";
+import { TelegramProvider } from "@/lib/use-telegram";
 import "./globals.css";
 
 const vazirmatn = localFont({
@@ -19,15 +20,16 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#0a0a0a"
+  themeColor: "#0b0c0f"
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="fa" dir="rtl" className={vazirmatn.variable}>
       <body>
-        <TelegramScript />
-        {children}
+        {/* Loaded before hydration so initData is available on the first client render. */}
+        <Script src="https://telegram.org/js/telegram-web-app.js" strategy="beforeInteractive" />
+        <TelegramProvider>{children}</TelegramProvider>
       </body>
     </html>
   );
