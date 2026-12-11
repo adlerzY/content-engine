@@ -142,7 +142,6 @@ export async function deleteAdmin(actor: Admin, userId: number): Promise<string 
   if (isRole(existing[0].role) && !canManageRole(actor.role, existing[0].role)) {
     return "این مدیر هم‌سطح یا بالاتر از توست و قابل حذف نیست.";
   }
-
   await db()`DELETE FROM admin_users WHERE telegram_user_id = ${userId}`;
   await logActivity(actor.id, "admin.delete", String(userId));
   return null;
