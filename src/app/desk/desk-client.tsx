@@ -118,8 +118,12 @@ const ArticleItem = memo(function ArticleItem({ article, current, onSelect }: {
   );
 });
 
-export function DeskClient() {
-  const { initData, status: telegramStatus } = useTelegram();
+export function DeskClient({ projectId: requestedProjectId }: { projectId?: string } = {}) {
+  const { initData, status: telegramStatus, projectId: routeProjectId } = useTelegram();
+  const projectId = requestedProjectId || routeProjectId;
+  const apiEndpoint = requestedProjectId
+    ? `/api/projects/${encodeURIComponent(requestedProjectId)}/queue`
+    : "/api/desk";
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<Action | "refresh" | null>(null);
   const [error, setError] = useState("");
@@ -155,9 +159,9 @@ export function DeskClient() {
     setError("");
 
     try {
-      const response = await fetch("/api/desk", {
+      const response = await fetch(apiEndpoint, {
         method: "GET",
-        headers: { "x-telegram-init-data": initData },
+        headers: { "x-telegram-init-data": initData, "x-project-id": projectId },
         cache: "no-store"
       });
       const result = await response.json() as {
@@ -182,7 +186,7 @@ export function DeskClient() {
       setLoading(false);
       if (manual) setBusy(null);
     }
-  }, [initData]);
+  }, [apiEndpoint, initData, projectId]);
 
   useEffect(() => {
     if (initData) void loadData(false);
@@ -291,11 +295,12 @@ export function DeskClient() {
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/desk", {
+      const response = await fetch(apiEndpoint, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-telegram-init-data": initData
+          "x-telegram-init-data": initData,
+          "x-project-id": projectId
         },
         body: JSON.stringify({
           action,

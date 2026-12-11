@@ -13,6 +13,7 @@ import { dispatchDeliveries, enqueueArticle, resolveRouting } from "@/lib/publis
 
 type NewsSource = {
   id: string;
+  project_id: string;
   name: string;
   kind: string;
   feed_url: string;
@@ -258,11 +259,12 @@ function filterReason(source: NewsSource, article: FeedArticle): string | null {
   return null;
 }
 
-async function insertFeedArticles(source: NewsSource, articles: FeedArticle[]): Promise<number> {
+async function insertFeedArticles(projectId: string, source: NewsSource, articles: FeedArticle[]): Promise<number> {
   if (!articles.length) return 0;
 
   const dedupDaysRows = await db()`
-    SELECT value FROM app_settings WHERE setting_key = 'dedup_retention_days' LIMIT 1
+    SELECT value FROM project_settings
+    WHERE project_id = ${projectId} AND setting_key = 'dedup_retention_days' LIMIT 1
   ` as unknown as Array<{ value: number | string }>;
   const configuredDedupDays = Number(dedupDaysRows[0]?.value ?? 365);
   const dedupDays = Number.isInteger(configuredDedupDays)
@@ -292,6 +294,7 @@ async function insertFeedArticles(source: NewsSource, articles: FeedArticle[]): 
     const excerpt = article.excerpt || "";
     return {
       id: article.id,
+      project_id: projectId,
       source_id: source.id,
       source_name: source.name,
       fingerprint_guid: createHash("md5").update(`guid:${article.guid || article.link}`).digest("hex"),
@@ -316,6 +319,7 @@ async function insertFeedArticles(source: NewsSource, articles: FeedArticle[]): 
       SELECT *
       FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS item(
         id text,
+        project_id text,
         source_id text,
         source_name text,
         fingerprint_guid text,
@@ -330,17 +334,18 @@ async function insertFeedArticles(source: NewsSource, articles: FeedArticle[]): 
         filter_reason text
       )
     ), all_fingerprints AS (
-      SELECT source_id, fingerprint_guid AS fingerprint FROM feed_items
+      SELECT project_id, source_id, fingerprint_guid AS fingerprint FROM feed_items
       UNION
-      SELECT source_id, fingerprint_url AS fingerprint FROM feed_items
+      SELECT project_id, source_id, fingerprint_url AS fingerprint FROM feed_items
       UNION
-      SELECT source_id, fingerprint_content AS fingerprint
+      SELECT project_id, source_id, fingerprint_content AS fingerprint
       FROM feed_items WHERE fingerprint_content IS NOT NULL
     ), refreshed AS (
       UPDATE article_dedup_registry AS registry
       SET last_seen_at = NOW(), expires_at = NOW() + make_interval(days => ${dedupDays})
       FROM all_fingerprints AS incoming
-      WHERE registry.source_id = incoming.source_id
+      WHERE registry.project_id = incoming.project_id
+        AND registry.source_id = incoming.source_id
         AND registry.fingerprint = incoming.fingerprint
         AND registry.expires_at > NOW()
       RETURNING registry.source_id, registry.fingerprint
@@ -350,7 +355,8 @@ async function insertFeedArticles(source: NewsSource, articles: FeedArticle[]): 
       WHERE NOT EXISTS (
         SELECT 1
         FROM article_dedup_registry AS registry
-        WHERE registry.source_id = item.source_id
+        WHERE registry.project_id = item.project_id
+          AND registry.source_id = item.source_id
           AND registry.expires_at > NOW()
           AND registry.fingerprint IN (
             item.fingerprint_guid,
@@ -359,30 +365,31 @@ async function insertFeedArticles(source: NewsSource, articles: FeedArticle[]): 
           )
       )
     ), fingerprints AS (
-      SELECT source_id, fingerprint_guid AS fingerprint, guid, link, id FROM new_items
+      SELECT project_id, source_id, fingerprint_guid AS fingerprint, guid, link, id FROM new_items
       UNION
-      SELECT source_id, fingerprint_url AS fingerprint, guid, link, id FROM new_items
+      SELECT project_id, source_id, fingerprint_url AS fingerprint, guid, link, id FROM new_items
       UNION
-      SELECT source_id, fingerprint_content AS fingerprint, guid, link, id
+      SELECT project_id, source_id, fingerprint_content AS fingerprint, guid, link, id
       FROM new_items WHERE fingerprint_content IS NOT NULL
     ), registered AS (
       INSERT INTO article_dedup_registry (
-        source_id, fingerprint, guid, canonical_url, article_id, expires_at
+        project_id, source_id, fingerprint, guid, canonical_url, article_id, expires_at
       )
-      SELECT source_id, fingerprint, guid, link, id,
+      SELECT project_id, source_id, fingerprint, guid, link, id,
              NOW() + make_interval(days => ${dedupDays})
       FROM fingerprints
-      ON CONFLICT (source_id, fingerprint) DO UPDATE
+      ON CONFLICT (project_id, source_id, fingerprint) DO UPDATE
         SET last_seen_at = NOW(), expires_at = EXCLUDED.expires_at
       RETURNING source_id, fingerprint
     ), inserted_articles AS (
       INSERT INTO articles (
-        id, source_key, origin_source_id, origin_source_name,
+        id, project_id, source_key, origin_source_id, origin_source_name,
         guid, link, source_title, source_excerpt, image_url,
         published_at, status, error_message
       )
       SELECT
         item.id,
+        item.project_id,
         ${LEGACY_QUEUE_KEY},
         item.source_id,
         item.source_name,
@@ -428,8 +435,8 @@ async function ingestSource(source: NewsSource): Promise<IngestResult> {
 
   try {
     const runRows = await sql`
-      INSERT INTO automation_runs (source_key, source_id, status)
-      VALUES (${LEGACY_QUEUE_KEY}, ${source.id}, 'running')
+      INSERT INTO automation_runs (project_id, source_key, source_id, status)
+      VALUES (${source.project_id}, ${LEGACY_QUEUE_KEY}, ${source.id}, 'running')
       RETURNING id
     `;
     runId = runRows[0]?.id ?? null;
@@ -441,14 +448,18 @@ async function ingestSource(source: NewsSource): Promise<IngestResult> {
       : await fetchGenericRssArticles(source);
 
     scanned = articles.length;
-    inserted = await insertFeedArticles(source, articles);
+    const projectArticles = articles.map((article) => ({
+      ...article,
+      id: createHash("sha256").update(`${source.project_id}:${source.id}:${article.guid || article.link}`).digest("hex").slice(0, 32)
+    }));
+    inserted = await insertFeedArticles(source.project_id, source, projectArticles);
 
     await sql`
       UPDATE news_sources
       SET last_status = 'success', last_error = NULL,
           last_fetched_at = NOW(), next_fetch_at = NOW() + make_interval(mins => ${source.poll_interval_minutes}),
           last_item_count = ${scanned}, last_inserted_count = ${inserted}, updated_at = NOW()
-      WHERE id = ${source.id}
+      WHERE id = ${source.id} AND project_id = ${source.project_id}
     `;
 
     if (runId !== null) {
@@ -456,7 +467,7 @@ async function ingestSource(source: NewsSource): Promise<IngestResult> {
         UPDATE automation_runs
         SET status = 'completed', scanned_count = ${scanned},
             inserted_count = ${inserted}, finished_at = NOW(), error_message = NULL
-        WHERE id = ${runId}
+        WHERE id = ${runId} AND project_id = ${source.project_id}
       `;
     }
 
@@ -469,33 +480,35 @@ async function ingestSource(source: NewsSource): Promise<IngestResult> {
       SET last_status = 'failed', last_error = ${message},
           last_fetched_at = NOW(), next_fetch_at = NOW() + make_interval(mins => ${retryMinutes}),
           updated_at = NOW()
-      WHERE id = ${source.id}
+      WHERE id = ${source.id} AND project_id = ${source.project_id}
     `;
     if (runId !== null) {
       await sql`
         UPDATE automation_runs
         SET status = 'failed', scanned_count = ${scanned},
             inserted_count = ${inserted}, error_message = ${message}, finished_at = NOW()
-        WHERE id = ${runId}
+        WHERE id = ${runId} AND project_id = ${source.project_id}
       `;
     }
     return { sourceId: source.id, sourceName: source.name, status: "failed", scanned, inserted, error: message };
   }
 }
 
-export async function runNewsMaintenance(): Promise<{
+export async function runNewsMaintenance(projectId = "content-engine"): Promise<{
   deletedArticles: number;
   deletedDedupRows: number;
   rebasedDedupRows: number;
   recoveredRuns: number;
   deletedRuns: number;
   deletedAiUsageEvents: number;
+  deletedActivityEvents: number;
 }> {
   const sql = db();
   const settings = await sql`
     SELECT setting_key, value
-    FROM app_settings
-    WHERE setting_key IN ('retention_days', 'dedup_retention_days', 'log_retention_days')
+    FROM project_settings
+    WHERE project_id = ${projectId}
+      AND setting_key IN ('retention_days', 'dedup_retention_days', 'log_retention_days')
   ` as unknown as Array<{ setting_key: string; value: number | string }>;
   const setting = (key: string, fallback: number, minimum: number, maximum: number) => {
     const row = settings.find((item) => item.setting_key === key);
@@ -506,68 +519,70 @@ export async function runNewsMaintenance(): Promise<{
   const dedupRetentionDays = setting("dedup_retention_days", 365, 30, 730);
   const logRetentionDays = setting("log_retention_days", 90, 1, 365);
 
-  // Apply retention setting changes to existing fingerprints as well as new ones.
-  // Work in bounded batches so a large registry does not create one long request.
   const rebasedDedupRows = await sql`
     UPDATE article_dedup_registry AS registry
     SET expires_at = registry.last_seen_at + make_interval(days => ${dedupRetentionDays})
-    WHERE (registry.source_id, registry.fingerprint) IN (
-      SELECT source_id, fingerprint
-      FROM article_dedup_registry
-      WHERE expires_at IS DISTINCT FROM last_seen_at + make_interval(days => ${dedupRetentionDays})
-      ORDER BY expires_at ASC
-      LIMIT 5000
-    )
+    WHERE registry.project_id = ${projectId}
+      AND (registry.project_id, registry.source_id, registry.fingerprint) IN (
+        SELECT project_id, source_id, fingerprint
+        FROM article_dedup_registry
+        WHERE project_id = ${projectId}
+          AND expires_at IS DISTINCT FROM last_seen_at + make_interval(days => ${dedupRetentionDays})
+        ORDER BY expires_at ASC LIMIT 5000
+      )
     RETURNING registry.fingerprint
   `;
-
   const articleRows = await sql`
     DELETE FROM articles AS article
-    WHERE article.id IN (
-      SELECT expired.id
-      FROM articles AS expired
-      WHERE expired.status IN ('published', 'rejected', 'filtered')
-        AND expired.updated_at < NOW() - make_interval(
-          days => COALESCE(
+    WHERE article.project_id = ${projectId}
+      AND article.id IN (
+        SELECT expired.id
+        FROM articles AS expired
+        WHERE expired.project_id = ${projectId}
+          AND expired.status IN ('published', 'rejected', 'filtered')
+          AND expired.updated_at < NOW() - make_interval(days => COALESCE(
             (SELECT source.retention_days FROM news_sources AS source
-             WHERE source.id = expired.origin_source_id),
+             WHERE source.id = expired.origin_source_id AND source.project_id = expired.project_id),
             ${retentionDays}
-          )
-        )
-      ORDER BY expired.updated_at ASC
-      LIMIT 500
-    )
+          ))
+        ORDER BY expired.updated_at ASC LIMIT 500
+      )
     RETURNING article.id
   `;
   const dedupRows = await sql`
     DELETE FROM article_dedup_registry
-    WHERE (source_id, fingerprint) IN (
-      SELECT source_id, fingerprint
+    WHERE (project_id, source_id, fingerprint) IN (
+      SELECT project_id, source_id, fingerprint
       FROM article_dedup_registry
-      WHERE expires_at < NOW()
-      ORDER BY expires_at ASC
-      LIMIT 5000
+      WHERE project_id = ${projectId} AND expires_at < NOW()
+      ORDER BY expires_at ASC LIMIT 5000
     )
     RETURNING fingerprint
   `;
   const recoveredRunRows = await sql`
     UPDATE automation_runs
-    SET status = 'failed',
-        error_message = COALESCE(error_message, 'Recovered an interrupted scheduler run.'),
-        finished_at = NOW()
-    WHERE status = 'running'
+    SET status = 'failed', error_message = COALESCE(error_message, 'Recovered an interrupted scheduler run.'), finished_at = NOW()
+    WHERE project_id = ${projectId} AND status = 'running'
       AND started_at < NOW() - INTERVAL '30 minutes'
     RETURNING id
   `;
-
   const runRows = await sql`
     DELETE FROM automation_runs
     WHERE id IN (
       SELECT id FROM automation_runs
-      WHERE status <> 'running'
+      WHERE project_id = ${projectId} AND status <> 'running'
         AND finished_at < NOW() - make_interval(days => ${logRetentionDays})
-      ORDER BY finished_at ASC
-      LIMIT 500
+      ORDER BY finished_at ASC LIMIT 500
+    )
+    RETURNING id
+  `;
+  const activityRows = await sql`
+    DELETE FROM activity_log
+    WHERE id IN (
+      SELECT id FROM activity_log
+      WHERE project_id = ${projectId}
+        AND created_at < NOW() - make_interval(days => ${logRetentionDays})
+      ORDER BY created_at ASC LIMIT 500
     )
     RETURNING id
   `;
@@ -575,9 +590,9 @@ export async function runNewsMaintenance(): Promise<{
     DELETE FROM ai_usage_events
     WHERE id IN (
       SELECT id FROM ai_usage_events
-      WHERE created_at < NOW() - make_interval(days => ${logRetentionDays})
-      ORDER BY created_at ASC
-      LIMIT 500
+      WHERE project_id = ${projectId}
+        AND created_at < NOW() - make_interval(days => ${logRetentionDays})
+      ORDER BY created_at ASC LIMIT 500
     )
     RETURNING id
   `;
@@ -588,17 +603,19 @@ export async function runNewsMaintenance(): Promise<{
     rebasedDedupRows: rebasedDedupRows.length,
     recoveredRuns: recoveredRunRows.length,
     deletedRuns: runRows.length,
-    deletedAiUsageEvents: usageRows.length
+    deletedAiUsageEvents: usageRows.length,
+    deletedActivityEvents: activityRows.length
   };
 }
 
 export async function runNewsTick(): Promise<{
   status: "completed" | "skipped";
+  projectId?: string;
   sources: IngestResult[];
   processed: boolean;
   processingFailed: boolean;
   queueHasMore: boolean;
-  maintenance: { deletedArticles: number; deletedDedupRows: number; rebasedDedupRows: number; recoveredRuns: number; deletedRuns: number; deletedAiUsageEvents: number } | null;
+  maintenance: { deletedArticles: number; deletedDedupRows: number; rebasedDedupRows: number; recoveredRuns: number; deletedRuns: number; deletedAiUsageEvents: number; deletedActivityEvents: number } | null;
   reason?: string;
 }> {
   const locked = await acquireLock("news-scheduler-tick", 25);
@@ -607,87 +624,112 @@ export async function runNewsTick(): Promise<{
   }
 
   try {
+    // A single global lock plus last_tick_at provides a deterministic round-robin
+    // across active projects while every operation remains bounded to one project.
+    const projectRows = await db()`
+      SELECT id, last_maintenance_at
+      FROM workspace_projects
+      WHERE status = 'active'
+      ORDER BY last_tick_at ASC NULLS FIRST, created_at ASC
+      LIMIT 1
+    ` as unknown as Array<{ id: string; last_maintenance_at: string | null }>;
+    const project = projectRows[0];
+    if (!project) {
+      return { status: "completed", sources: [], processed: false, processingFailed: false, queueHasMore: false, maintenance: null, reason: "No active projects." };
+    }
+    const projectId = project.id;
     await db()`
-      UPDATE articles
-      SET status = 'discovered', attempt_count = 0,
-          error_message = NULL, updated_at = NOW()
-      WHERE source_key = ${LEGACY_QUEUE_KEY} AND status = 'superseded'
+      UPDATE workspace_projects SET last_tick_at = NOW(), updated_at = NOW()
+      WHERE id = ${projectId} AND status = 'active'
     `;
 
-    // Reserve one tick every ten minutes for maintenance. Running it as its
-    // own bounded operation prevents maintenance from starving when a source
-    // is polled every minute and avoids combining DB cleanup with AI or feeds.
-    const maintenanceLocked = await acquireLock("news-maintenance", 600);
-    if (maintenanceLocked) {
-      try {
-        const maintenance = await runNewsMaintenance();
-        return { status: "completed", sources: [], processed: false, processingFailed: false, queueHasMore: await hasDueQueueItem(), maintenance };
-      } catch (error) {
-        await releaseLock("news-maintenance");
-        throw error;
+    await db()`
+      UPDATE articles
+      SET status = 'discovered', attempt_count = 0, error_message = NULL, updated_at = NOW()
+      WHERE project_id = ${projectId} AND status = 'superseded'
+    `;
+
+    const maintenanceDue = !project.last_maintenance_at ||
+      new Date(project.last_maintenance_at).getTime() <= Date.now() - 10 * 60_000;
+    if (maintenanceDue) {
+      const maintenanceLock = `news-maintenance:${projectId}`;
+      const maintenanceLocked = await acquireLock(maintenanceLock, 600);
+      if (maintenanceLocked) {
+        try {
+          const maintenance = await runNewsMaintenance(projectId);
+          await db()`UPDATE workspace_projects SET last_maintenance_at = NOW() WHERE id = ${projectId}`;
+          return {
+            status: "completed", projectId, sources: [], processed: false, processingFailed: false,
+            queueHasMore: await hasDueQueueItem(projectId), maintenance
+          };
+        } finally {
+          await releaseLock(maintenanceLock);
+        }
       }
     }
-        const dispatched = await dispatchDeliveries({ max: 1 });
+
+    const dispatched = await dispatchDeliveries({ max: 1, projectId });
     if (dispatched.sent + dispatched.failed > 0) {
       return {
-        status: "completed", sources: [], processed: dispatched.sent > 0,
+        status: "completed", projectId, sources: [], processed: dispatched.sent > 0,
         processingFailed: dispatched.failed > 0,
-        queueHasMore: dispatched.more || await hasDueQueueItem(),
-        maintenance: null
+        queueHasMore: dispatched.more || await hasDueQueueItem(projectId), maintenance: null
       };
     }
 
-    // Keep each invocation to one external operation. The queue is drained
-    // first; source ingestion is handled on a later tick. This keeps the HTTP
-    // request comfortably below cron-job.org's connection timeout.
-    if (await hasDueQueueItem()) {
-      const processed = await processNextNewsArticle();
+    if (await hasDueQueueItem(projectId)) {
+      const processed = await processNextNewsArticle(projectId);
       return {
-        status: "completed", sources: [], processed: processed.processed,
-        processingFailed: processed.failed, queueHasMore: processed.hasMore,
-        maintenance: null
+        status: "completed", projectId, sources: [], processed: processed.processed,
+        processingFailed: processed.failed, queueHasMore: processed.hasMore, maintenance: null
       };
     }
 
     const dueSources = await db()`
-      SELECT id, name, kind, feed_url, enabled, poll_interval_minutes,
+      SELECT id, project_id, name, kind, feed_url, enabled, poll_interval_minutes,
              include_keywords, exclude_keywords, retention_days
       FROM news_sources
-      WHERE enabled = TRUE AND archived_at IS NULL AND next_fetch_at <= NOW()
+      WHERE project_id = ${projectId} AND enabled = TRUE
+        AND archived_at IS NULL AND next_fetch_at <= NOW()
       ORDER BY next_fetch_at ASC, created_at ASC
       LIMIT 1
     ` as unknown as NewsSource[];
-
     if (dueSources[0]) {
       const sourceResult = await ingestSource(dueSources[0]);
       return {
-        status: "completed", sources: [sourceResult], processed: false,
-        processingFailed: false, queueHasMore: await hasDueQueueItem(), maintenance: null
+        status: "completed", projectId, sources: [sourceResult], processed: false,
+        processingFailed: false, queueHasMore: await hasDueQueueItem(projectId), maintenance: null
       };
     }
 
-    return {
-      status: "completed", sources: [], processed: false,
-      processingFailed: false, queueHasMore: false, maintenance: null
-    };
+    return { status: "completed", projectId, sources: [], processed: false, processingFailed: false, queueHasMore: false, maintenance: null };
   } finally {
     await releaseLock("news-scheduler-tick");
   }
 }
 
-async function sendSourceReviewMessage(articleId: string, sourceName: string, input: {
+async function sendSourceReviewMessage(projectId: string, articleId: string, sourceName: string, input: {
   title: string;
   body: string;
   link: string;
   aiMode: string;
 }) {
+  const settings = await db()`
+    SELECT value FROM project_settings
+    WHERE project_id = ${projectId} AND setting_key = 'review_chat_id' LIMIT 1
+  ` as unknown as Array<{ value: unknown }>;
+  const configuredChat = typeof settings[0]?.value === "string" ? settings[0].value.trim() : "";
+  const chatId = configuredChat || (projectId === "content-engine" ? config.telegramAdminChatId : "");
+  if (!chatId) throw new Error("شناسه چت بازبینی برای این پروژه تنظیم نشده است. آن را در تنظیمات پروژه وارد کن.");
+  const projectRows = await db()`SELECT name FROM workspace_projects WHERE id = ${projectId} LIMIT 1` as unknown as Array<{ name: string }>;
+  const projectName = projectRows[0]?.name || projectId;
   const modeNotice = input.aiMode === "gemini"
     ? ""
     : "\n\n<i>AI فعال نیست؛ متن فعلی از فید منبع آمده. برای ویرایش، روی همین پیام Reply کن و متن جایگزین را بفرست.</i>";
   return telegramRequest<{ message_id: number; chat: { id: number } }>("sendMessage", {
-    chat_id: config.telegramAdminChatId,
+    chat_id: chatId,
     text: [
-      `<b>پیش‌نویس خبر جدید · ${escapeHtml(sourceName)}</b>`,
+      `<b>${escapeHtml(projectName)} · ${escapeHtml(sourceName)}</b>`,
       `<b>${escapeHtml(input.title)}</b>`,
       escapeHtml(input.body),
       `<a href="${escapeHtml(input.link)}">مشاهده منبع اصلی</a>`,
@@ -704,11 +746,11 @@ async function sendSourceReviewMessage(articleId: string, sourceName: string, in
   }, 7_000);
 }
 
-async function hasDueQueueItem(): Promise<boolean> {
+async function hasDueQueueItem(projectId = "content-engine"): Promise<boolean> {
   const rows = await db()`
     SELECT EXISTS (
       SELECT 1 FROM articles
-      WHERE source_key = ${LEGACY_QUEUE_KEY}
+      WHERE project_id = ${projectId}
         AND (
           status = 'discovered' OR
           (status IN ('processing_failed', 'review_sending') AND
@@ -720,8 +762,9 @@ async function hasDueQueueItem(): Promise<boolean> {
   return Boolean(rows[0]?.has_more);
 }
 
-export async function processNextNewsArticle(): Promise<{ processed: boolean; hasMore: boolean; failed: boolean; title?: string }> {
-  const locked = await acquireLock("news-queue-worker", 22);
+export async function processNextNewsArticle(projectId = "content-engine"): Promise<{ processed: boolean; hasMore: boolean; failed: boolean; title?: string }> {
+  const lockName = `news-queue-worker:${projectId}`;
+  const locked = await acquireLock(lockName, 22);
   if (!locked) return { processed: false, hasMore: false, failed: false };
 
   let article: QueueArticle | undefined;
@@ -732,15 +775,14 @@ export async function processNextNewsArticle(): Promise<{ processed: boolean; ha
       UPDATE articles
       SET status = CASE WHEN draft_title IS NOT NULL AND draft_body IS NOT NULL THEN 'review_sending' ELSE 'processing_failed' END,
           error_message = 'Recovered an interrupted processing attempt.', updated_at = NOW()
-      WHERE source_key = ${LEGACY_QUEUE_KEY}
-        AND status = 'processing'
+      WHERE project_id = ${projectId} AND status = 'processing'
         AND updated_at < NOW() - INTERVAL '15 minutes'
     `;
 
     const rows = await sql`
       WITH candidate AS (
         SELECT id FROM articles
-        WHERE source_key = ${LEGACY_QUEUE_KEY}
+        WHERE project_id = ${projectId}
           AND (
             status = 'discovered' OR
             (status IN ('processing_failed', 'review_sending') AND
@@ -755,25 +797,24 @@ export async function processNextNewsArticle(): Promise<{ processed: boolean; ha
       SET status = 'processing', attempt_count = article.attempt_count + 1,
           error_message = NULL, updated_at = NOW()
       FROM candidate
-      WHERE article.id = candidate.id
+      WHERE article.id = candidate.id AND article.project_id = ${projectId}
       RETURNING article.id, article.link, article.source_title, article.source_excerpt,
                 article.draft_title, article.draft_body, article.ai_mode,
                 article.attempt_count, article.origin_source_name, article.origin_source_id
     ` as unknown as QueueArticle[];
 
     article = rows[0];
-    if (!article) return { processed: false, hasMore: await hasDueQueueItem(), failed: false };
+    if (!article) return { processed: false, hasMore: await hasDueQueueItem(projectId), failed: false };
 
     let title = article.draft_title || "";
     let body = article.draft_body || "";
     let mode = article.ai_mode || "original";
-
     if (!title.trim() || !body.trim()) {
       const draft = await createPersianDraft({
         title: article.source_title,
         excerpt: article.source_excerpt || "",
         link: article.link
-      });
+      }, projectId);
       title = draft.title;
       body = draft.body;
       mode = draft.mode;
@@ -781,61 +822,60 @@ export async function processNextNewsArticle(): Promise<{ processed: boolean; ha
         UPDATE articles
         SET status = 'review_sending', draft_title = ${title}, draft_body = ${body},
             ai_mode = ${mode}, error_message = NULL, updated_at = NOW()
-        WHERE id = ${article.id} AND status = 'processing'
+        WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
       `;
     } else {
       stage = "telegram";
       await sql`
         UPDATE articles SET status = 'review_sending', error_message = NULL, updated_at = NOW()
-        WHERE id = ${article.id} AND status = 'processing'
+        WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
       `;
     }
 
     stage = "telegram";
-        const routing = await resolveRouting(article.origin_source_id);
+    const routing = await resolveRouting(article.origin_source_id, projectId);
     if (routing.auto && routing.destinationIds.length > 0) {
-      await enqueueArticle(article.id, "auto", ["review_sending"]);
+      await enqueueArticle(article.id, "auto", ["review_sending"], projectId);
       await sql`
         UPDATE automation_runs SET drafted_count = drafted_count + 1
-        WHERE id = (
+        WHERE project_id = ${projectId} AND id = (
           SELECT id FROM automation_runs
-          WHERE source_id = ${article.origin_source_id}
+          WHERE project_id = ${projectId} AND source_id = ${article.origin_source_id}
           ORDER BY started_at DESC LIMIT 1
         )
       `;
-      return { processed: true, hasMore: await hasDueQueueItem(), failed: false, title: article.source_title };
+      return { processed: true, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
     }
-    const preview = await sendSourceReviewMessage(article.id, article.origin_source_name || "منبع خبری", {
+
+    const preview = await sendSourceReviewMessage(projectId, article.id, article.origin_source_name || "منبع خبری", {
       title, body, link: article.link, aiMode: mode
     });
     await sql`
       UPDATE articles
       SET status = 'pending_review', review_chat_id = ${String(preview.chat.id)},
           review_message_id = ${preview.message_id}, error_message = NULL, updated_at = NOW()
-      WHERE id = ${article.id} AND status = 'review_sending'
+      WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'review_sending'
     `;
     await sql`
       UPDATE automation_runs SET drafted_count = drafted_count + 1
-      WHERE id = (
+      WHERE project_id = ${projectId} AND id = (
         SELECT id FROM automation_runs
-        WHERE source_id = ${article.origin_source_id}
+        WHERE project_id = ${projectId} AND source_id = ${article.origin_source_id}
         ORDER BY started_at DESC LIMIT 1
       )
     `;
-
-    return { processed: true, hasMore: await hasDueQueueItem(), failed: false, title: article.source_title };
+    return { processed: true, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Unknown queue processing error";
     if (article) {
       const failedStatus = stage === "telegram" ? "review_sending" : "processing_failed";
       await sql`
         UPDATE articles SET status = ${failedStatus}, error_message = ${reason}, updated_at = NOW()
-        WHERE id = ${article.id} AND status IN ('processing', 'review_sending')
+        WHERE id = ${article.id} AND project_id = ${projectId} AND status IN ('processing', 'review_sending')
       `;
     }
-    return { processed: Boolean(article), hasMore: await hasDueQueueItem(), failed: true, title: article?.source_title };
+    return { processed: Boolean(article), hasMore: await hasDueQueueItem(projectId), failed: true, title: article?.source_title };
   } finally {
-    await releaseLock("news-queue-worker");
+    await releaseLock(lockName);
   }
 }
-

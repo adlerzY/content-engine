@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { authorizeProject, projectIdFromRequest } from "@/lib/workspaces";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
+import { logActivity } from "@/lib/access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -83,8 +84,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const projectId = projectIdFromRequest(request);
-  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
-  if (projectId !== "content-engine") return Response.json({ ok: false, error: "اتصال Scheduler این پروژه در مرحله بعد فعال می‌شود." }, { status: 409 });
+  const access = await authorizeProject(request, "sources.manage", projectId);
+  if (!access) return unauthorized();
 
   let payload: Record<string, unknown>;
   try {
@@ -119,6 +120,7 @@ export async function POST(request: Request) {
         ON CONFLICT (project_id, setting_key) DO UPDATE
           SET value = EXCLUDED.value, updated_at = NOW()
       `;
+      await logActivity(access.id, "sources.retention", "", `retention=${retentionDays}; dedup=${dedupRetentionDays}; logs=${logRetentionDays}`, projectId);
       return Response.json({ ok: true });
     } catch (error) {
       console.error("Retention settings update failed:", error instanceof Error ? error.message : error);
@@ -150,6 +152,7 @@ export async function POST(request: Request) {
       )
       RETURNING id
     `;
+    await logActivity(access.id, "source.create", String(idRows[0]?.id || ""), name, projectId);
     return Response.json({ ok: true, sourceId: idRows[0]?.id }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Source creation failed";
@@ -159,8 +162,8 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   const projectId = projectIdFromRequest(request);
-  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
-  if (projectId !== "content-engine") return Response.json({ ok: false, error: "ویرایش منابع این پروژه پس از جداسازی Scheduler فعال می‌شود." }, { status: 409 });
+  const access = await authorizeProject(request, "sources.manage", projectId);
+  if (!access) return unauthorized();
 
   let payload: Record<string, unknown>;
   try {
@@ -219,6 +222,7 @@ export async function PATCH(request: Request) {
           updated_at = NOW()
       WHERE id = ${sourceId} AND project_id = ${projectId}
     `;
+    await logActivity(access.id, "source.update", sourceId, name, projectId);
 
     return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
@@ -229,8 +233,8 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   const projectId = projectIdFromRequest(request);
-  if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
-  if (projectId !== "content-engine") return Response.json({ ok: false, error: "مدیریت منابع این پروژه پس از جداسازی Scheduler فعال می‌شود." }, { status: 409 });
+  const access = await authorizeProject(request, "sources.manage", projectId);
+  if (!access) return unauthorized();
 
   let payload: { sourceId?: unknown };
   try {
@@ -250,5 +254,6 @@ export async function DELETE(request: Request) {
     RETURNING id
   `;
   if (!rows.length) return Response.json({ ok: false, error: "منبع پیدا نشد یا قبلاً بایگانی شده است." }, { status: 404 });
+  await logActivity(access.id, "source.archive", payload.sourceId, "", projectId);
   return Response.json({ ok: true, archived: true }, { headers: { "Cache-Control": "no-store" } });
 }

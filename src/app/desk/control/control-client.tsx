@@ -27,7 +27,7 @@ type Snapshot = {
   ownerId: number;
   admins: AdminRow[]; destinations: Dest[]; rules: RuleRow[]; sources: SourceRow[];
   deliveries: Delivery[]; activity: Activity[];
-  settings: { autoPublishEnabled: boolean; killSwitch: boolean };
+  settings: { autoPublishEnabled: boolean; killSwitch: boolean; reviewChatId?: string; projectStatus?: string; lastTickAt?: string | null; lastMaintenanceAt?: string | null };
 };
 type Tab = "destinations" | "rules" | "admins" | "system";
 type DestForm = { id: string; name: string; chatId: string; enabled: boolean; isDefault: boolean; hourly: string; daily: string; gap: string; start: string; end: string; tz: string; days: number[] };
@@ -58,8 +58,10 @@ function deliveryState(status: string): { tone: Tone; label: string } {
   return { tone: "info", label: "در حال ارسال" };
 }
 
-export function ControlClient() {
-  const { initData, status: telegramStatus } = useTelegram();
+export function ControlClient({ projectId: requestedProjectId }: { projectId?: string } = {}) {
+  const { initData, status: telegramStatus, projectId: routeProjectId } = useTelegram();
+  const projectId = requestedProjectId || routeProjectId;
+  const endpoint = requestedProjectId ? `/api/projects/${encodeURIComponent(requestedProjectId)}/control` : "/api/desk/control";
   const { ask, dialog } = useConfirm();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -73,23 +75,25 @@ export function ControlClient() {
   const [ruleOpen, setRuleOpen] = useState(false);
   const [adminForm, setAdminForm] = useState<AdminForm>(emptyAdmin);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [reviewChatId, setReviewChatId] = useState("");
 
-  const headers = useMemo(() => ({ "content-type": "application/json", "x-telegram-init-data": initData }), [initData]);
+  const headers = useMemo(() => ({ "content-type": "application/json", "x-telegram-init-data": initData, "x-project-id": projectId }), [initData, projectId]);
 
   const load = useCallback(async (auth: string) => {
     setLoading(true);
     try {
-      const response = await fetch("/api/desk/control", { cache: "no-store", headers: { "x-telegram-init-data": auth } });
+      const response = await fetch(endpoint, { cache: "no-store", headers: { "x-telegram-init-data": auth, "x-project-id": projectId } });
       const result = await response.json() as Snapshot;
       if (!response.ok || !result.ok) throw new Error(result.error || "دریافت اطلاعات ناموفق بود.");
       setData(result);
+      setReviewChatId(result.settings?.reviewChatId || "");
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ارتباط با سرور برقرار نشد.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [endpoint, projectId]);
 
   useEffect(() => {
     if (initData) void load(initData);
@@ -100,7 +104,7 @@ export function ControlClient() {
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/desk/control", { method: "POST", headers, body: JSON.stringify({ action, ...values }) });
+      const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ action, ...values }) });
       const result = await response.json() as { ok?: boolean; error?: string; result?: { ok: boolean; reason: string; title: string; type: string; botStatus: string } };
       if (!response.ok || !result.ok) throw new Error(result.error || "عملیات انجام نشد.");
       return result;
@@ -113,6 +117,13 @@ export function ControlClient() {
   }
 
   const can = (permission: string) => Boolean(data?.me.permissions.includes(permission));
+
+  async function saveReviewChat() {
+    const result = await call("set_review_chat", { reviewChatId });
+    if (!result) return;
+    setNotice("چت بازبینی این پروژه ذخیره شد.");
+    await load(initData);
+  }
 
   function closeDest() {
     setDestOpen(false);
@@ -448,6 +459,17 @@ export function ControlClient() {
 
         {data && tab === "system" && (
           <>
+            {requestedProjectId && (
+              <Card title="چت بازبینی پروژه" description="پیش‌نویس‌های خبری این پروژه برای بررسی به این چت ارسال می‌شوند. از شناسه عددی چت یا @username استفاده کن.">
+                <div className="ce-form">
+                  <Field label="شناسه چت بازبینی">
+                    <input className="ce-input" dir="ltr" value={reviewChatId} onChange={(event) => setReviewChatId(event.target.value)} placeholder="-1001234567890 یا @username" maxLength={64}/>
+                  </Field>
+                  <div className="ce-actions"><button type="button" className="ce-btn ce-btn-primary" disabled={busy || !can("system.manage")} onClick={() => void saveReviewChat()}>ذخیره چت بازبینی</button></div>
+                  <p className="ce-help">ربات باید عضو این گروه باشد. برای کانال، دسترسی ادمین و ارسال پیام لازم است. پیش از فعال‌سازی پروژه این مقصد را بررسی کن.</p>
+                </div>
+              </Card>
+            )}
             <Card title="کنترل انتشار خودکار" description="Kill Switch انتشارهای خودکار را فوراً متوقف می‌کند و صف و پیش‌نویس‌ها حذف نمی‌شوند." flush>
               <div className="ce-items">
                 <div className="ce-item" style={{ gridTemplateColumns: "minmax(0,1fr) auto" }}>

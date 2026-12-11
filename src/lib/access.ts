@@ -13,6 +13,7 @@ export const PERMISSIONS = [
   "destinations.manage",
   "rules.manage",
   "models.manage",
+  "media.manage",
   "admins.manage",
   "system.manage"
 ] as const;
@@ -23,9 +24,9 @@ export type Admin = { id: number; name: string; role: Role };
 const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   owner: PERMISSIONS,
   administrator: PERMISSIONS,
-  editor: ["queue.view", "queue.edit"],
+  editor: ["queue.view", "queue.edit", "media.manage"],
   approver: ["queue.view", "queue.edit", "queue.publish"],
-  operator: ["queue.view", "sources.manage", "destinations.manage", "rules.manage"],
+  operator: ["queue.view", "sources.manage", "destinations.manage", "rules.manage", "media.manage"],
   viewer: ["queue.view"]
 };
 
@@ -70,14 +71,23 @@ export async function getAdmin(userId: number): Promise<Admin | null> {
 export async function authorizeAdmin(request: Request, permission: Permission): Promise<Admin | null> {
   const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
   if (!userId) return null;
+
+  const rawProjectId = request.headers.get("x-project-id")?.trim() || "content-engine";
+  const projectId = /^[a-z0-9][a-z0-9-]{2,79}$/i.test(rawProjectId) ? rawProjectId : "content-engine";
   const admin = await getAdmin(userId);
-  if (admin && hasPermission(admin.role, permission)) return admin;
-  const projectId = request.headers.get("x-project-id")?.trim() || "content-engine";
-  if (projectId !== "content-engine") return null;
+
+  // Workspace owners/admins can operate in every non-archived project.
+  if (admin && (admin.role === "owner" || admin.role === "administrator")) {
+    const projectRows = await db()`
+      SELECT 1 FROM workspace_projects WHERE id = ${projectId} AND status <> 'archived' LIMIT 1
+    `;
+    return projectRows.length > 0 && hasPermission(admin.role, permission) ? admin : null;
+  }
+
   const rows = await db()`
     SELECT m.telegram_user_id, m.display_name, m.role
     FROM project_members m
-    INNER JOIN workspace_projects p ON p.id = m.project_id AND p.status = 'active'
+    INNER JOIN workspace_projects p ON p.id = m.project_id AND p.status <> 'archived'
     WHERE m.project_id = ${projectId}
       AND m.telegram_user_id = ${userId}
       AND m.enabled = TRUE
@@ -85,15 +95,25 @@ export async function authorizeAdmin(request: Request, permission: Permission): 
   ` as unknown as Array<{ telegram_user_id: number | string; display_name: string; role: string }>;
   const member = rows[0];
   if (!member || !isRole(member.role)) return null;
-  const projectAdmin: Admin = { id: Number(member.telegram_user_id), name: member.display_name || String(member.telegram_user_id), role: member.role as Role };
+  const projectAdmin: Admin = {
+    id: Number(member.telegram_user_id),
+    name: member.display_name || String(member.telegram_user_id),
+    role: member.role
+  };
   return hasPermission(projectAdmin.role, permission) ? projectAdmin : null;
 }
 
-export async function logActivity(actorId: number | null, action: string, target = "", detail = ""): Promise<void> {
+export async function logActivity(
+  actorId: number | null,
+  action: string,
+  target = "",
+  detail = "",
+  projectId = "content-engine"
+): Promise<void> {
   try {
     await db()`
-      INSERT INTO activity_log (actor_id, action, target, detail)
-      VALUES (${actorId}, ${action}, ${target.slice(0, 200)}, ${detail.slice(0, 500)})
+      INSERT INTO activity_log (project_id, actor_id, action, target, detail)
+      VALUES (${projectId}, ${actorId}, ${action}, ${target.slice(0, 200)}, ${detail.slice(0, 500)})
     `;
   } catch (error) {
     console.error("Activity log failed:", error instanceof Error ? error.message : error);

@@ -8,7 +8,7 @@ import { Gate, Toast } from "@/components/ui";
 import { useTelegram } from "@/lib/use-telegram";
 import "@/app/workspace/workspace.css";
 
-type Project = { id: string; name: string; description: string; kind: string; icon: string; status: string; setup_step: string };
+type Project = { id: string; name: string; description: string; kind: string; icon: string; status: string; setup_step: string; source_count?: number; destination_count?: number };
 type RoleInfo = { role: string };
 
 const kinds = [
@@ -27,6 +27,7 @@ export function ProjectSettingsClient({ projectId }: { projectId: string }) {
   const [description, setDescription] = useState("");
   const [kind, setKind] = useState("mixed");
   const [icon, setIcon] = useState<string>("newspaper");
+  const [reviewChatId, setReviewChatId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -47,6 +48,13 @@ export function ProjectSettingsClient({ projectId }: { projectId: string }) {
       setDescription(result.project.description || "");
       setKind(result.project.kind);
       setIcon(result.project.icon);
+      try {
+        const controlResponse = await fetch(`/api/projects/${encodeURIComponent(projectId)}/control`, {
+          cache: "no-store", headers: { "x-telegram-init-data": initData, "x-project-id": projectId }
+        });
+        const control = await controlResponse.json() as { settings?: { reviewChatId?: string } };
+        setReviewChatId(control.settings?.reviewChatId || "");
+      } catch { setReviewChatId(""); }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ارتباط با سرور برقرار نشد.");
     } finally { setLoading(false); }
@@ -72,6 +80,37 @@ export function ProjectSettingsClient({ projectId }: { projectId: string }) {
     } finally { setSaving(false); }
   }
 
+  async function saveReviewChat() {
+    if (saving) return;
+    setSaving(true); setError("");
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/control`, {
+        method: "POST", headers, body: JSON.stringify({ action: "set_review_chat", reviewChatId })
+      });
+      const result = await response.json() as { ok?: boolean; error?: string };
+      if (!response.ok || !result.ok) throw new Error(result.error || "ذخیره چت بازبینی انجام نشد.");
+      setNotice("چت بازبینی پروژه ذخیره شد.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "ذخیره چت بازبینی انجام نشد.");
+    } finally { setSaving(false); }
+  }
+
+  async function changeStatus(status: "active" | "paused" | "setup") {
+    if (saving || !project) return;
+    setSaving(true); setError("");
+    try {
+      const response = await fetch(`/api/workspace/projects/${encodeURIComponent(projectId)}`, {
+        method: "PATCH", headers, body: JSON.stringify({ status })
+      });
+      const result = await response.json() as { ok?: boolean; error?: string; project?: Project };
+      if (!response.ok || !result.ok || !result.project) throw new Error(result.error || "تغییر وضعیت پروژه انجام نشد.");
+      setProject((current) => current ? { ...current, ...result.project } : current);
+      setNotice(status === "active" ? "پروژه فعال شد و وارد چرخه زمان‌بندی می‌شود." : status === "paused" ? "پروژه متوقف شد؛ پردازش خودکار آن انجام نمی‌شود." : "پروژه به وضعیت راه‌اندازی برگشت.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تغییر وضعیت پروژه انجام نشد.");
+    } finally { setSaving(false); }
+  }
+
   if (telegramStatus === "outside") return <Gate />;
   if (loading) return <main className="ws-loading" dir="rtl"><div className="ws-skeleton"><i/><i/><i/></div></main>;
 
@@ -93,6 +132,21 @@ export function ProjectSettingsClient({ projectId }: { projectId: string }) {
               <div className="ws-member-form-actions"><button className="ws-primary" type="submit" disabled={saving}>{saving ? "در حال ذخیره…" : "ذخیره تنظیمات"}</button></div>
             </form>
           ) : <p className="ws-setup-note">برای ویرایش مشخصات پروژه باید نقش مدیر پروژه داشته باشی.</p>}
+        </section>
+        <section className="ws-project-panel">
+          <div className="ws-panel-head"><div><h2>چت بازبینی و فعال‌سازی</h2><p>پیش‌نویس‌های خبری برای بررسی به این چت ارسال می‌شوند. پروژه فقط پس از تنظیم منبع، مقصد انتشار و چت بازبینی فعال می‌شود.</p></div><span className={`ws-status ws-status-${project?.status || "setup"}`}><i/>{project?.status === "active" ? "فعال" : project?.status === "paused" ? "متوقف" : "در حال راه‌اندازی"}</span></div>
+          {canEdit ? <div className="ws-project-settings-form">
+            <label><span>شناسه چت بازبینی تلگرام</span><input dir="ltr" value={reviewChatId} onChange={(event) => setReviewChatId(event.target.value)} placeholder="-1001234567890 یا @username" maxLength={64}/></label>
+            <div className="ws-member-form-actions"><button type="button" className="ws-secondary" onClick={() => void saveReviewChat()} disabled={saving}>ذخیره چت بازبینی</button></div>
+            <div className="ws-setup-note">ربات باید عضو این چت باشد. برای کانال، دسترسی ادمین و مجوز ارسال پیام لازم است. پیش از فعال‌سازی، از بخش مقصدها و قوانین اتصال مقصد را بررسی کن.</div>
+            <div className="ws-project-stats">
+              <div className="ws-project-stat"><small>منابع فعال</small><b>{Number(project?.source_count || 0).toLocaleString("fa-IR")}</b></div>
+              <div className="ws-project-stat"><small>مقصدهای فعال</small><b>{Number(project?.destination_count || 0).toLocaleString("fa-IR")}</b></div>
+            </div>
+            <div className="ws-member-form-actions">
+              {project?.status === "active" ? <button type="button" className="ws-secondary" disabled={saving} onClick={() => void changeStatus("paused")}>توقف پروژه</button> : <button type="button" className="ws-primary" disabled={saving} onClick={() => void changeStatus("active")}>{saving ? "در حال ذخیره…" : project?.status === "paused" ? "فعال‌سازی مجدد" : "فعال‌سازی پروژه"}</button>}
+            </div>
+          </div> : <p className="ws-setup-note">برای فعال‌سازی یا ویرایش چت بازبینی باید مدیر پروژه باشی.</p>}
         </section>
         <section className="ws-project-panel ws-member-add-panel"><div className="ws-panel-head"><div><h2>دسترسی‌های پروژه</h2><p>مدیریت اعضای پروژه مستقل از دسترسی‌های کل Workspace است.</p></div><Link className="ws-secondary" href={`/projects/${projectId}/members`}>مدیریت اعضا</Link></div></section>
       </div>

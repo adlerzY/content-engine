@@ -12,7 +12,12 @@ export type Tone = "neutral" | "ok" | "warn" | "err" | "info";
 const NAV: { path: string; label: string; icon: IconName }[] = [
   { path: "", label: "نمای کلی پروژه", icon: "grid" },
   { path: "/sources", label: "منابع خبری", icon: "rss" },
-  { path: "/models", label: "مدل‌های AI", icon: "cpu" }
+  { path: "/queue", label: "صف خبر", icon: "news" },
+  { path: "/models", label: "مدل‌های AI", icon: "cpu" },
+  { path: "/control", label: "مقصدها و قوانین", icon: "send" },
+  { path: "/scheduler", label: "Scheduler", icon: "sliders" },
+  { path: "/media", label: "کتابخانه رسانه", icon: "archive" },
+  { path: "/activity", label: "فعالیت و گزارش‌ها", icon: "layers" }
 ];
 
 export function Shell({ title, actions, flush, busy, barHidden, children }: {
@@ -51,7 +56,7 @@ export function Shell({ title, actions, flush, busy, barHidden, children }: {
         </Link>
         <nav className="ce-nav">
           <span className="ce-nav-label">WORKSPACE</span>
-          {NAV.filter((item) => item.path !== "/sources" || projectId === "content-engine").map((item) => {
+          {NAV.map((item) => {
             const href = projectHref(item.path);
             return (
               <Link key={item.path} href={href} aria-current={isActive(href, item.path === "") ? "page" : undefined}>

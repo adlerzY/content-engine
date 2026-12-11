@@ -670,3 +670,19 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
   .ce-progress::before { animation: none; opacity: 0.6; transform: none; }
 }
+/* Project media library and activity screens */
+.ce-alert-success { border-color: color-mix(in srgb, var(--ok) 30%, transparent); background: color-mix(in srgb, var(--ok) 8%, transparent); color: #9bdcba; }
+.ce-upload-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 1fr) auto; align-items: center; gap: 10px; }
+.ce-upload-form input { min-width: 0; width: 100%; height: 38px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--bg); font-size: 12px; }
+.ce-stat-row { display: flex; align-items: baseline; gap: 10px; }
+.ce-stat-row b { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ce-stat-row span { color: var(--fg-3); font-size: 12px; }
+.ce-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; padding: 18px; }
+.ce-media-card { overflow: hidden; min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.ce-media-preview { display: grid; place-items: center; aspect-ratio: 16 / 10; overflow: hidden; background: var(--bg); }
+.ce-media-preview img { width: 100%; height: 100%; object-fit: contain; }
+.ce-media-meta { display: grid; gap: 5px; padding: 12px; }
+.ce-media-meta strong { overflow: hidden; font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.ce-media-meta small { color: var(--fg-3); font-size: 11px; }
+.ce-media-meta .ce-actions { margin-top: 5px; }
+@media (max-width: 720px) { .ce-upload-form { grid-template-columns: minmax(0, 1fr); } .ce-upload-form .ce-btn { width: 100%; } }
