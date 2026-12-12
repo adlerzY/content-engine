@@ -12,6 +12,7 @@ export const PERMISSIONS = [
   "sources.manage",
   "destinations.manage",
   "rules.manage",
+  "prompts.manage",
   "models.manage",
   "media.manage",
   "admins.manage",

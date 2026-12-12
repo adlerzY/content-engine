@@ -14,6 +14,7 @@ type Article = {
   published_at: string | null; status: string; draft_title: string | null; draft_body: string | null;
   ai_mode: string; error_message: string | null; created_at: string; updated_at: string;
   published_at_actual: string | null; review_chat_id?: string | null; review_message_id?: number | string | null;
+  origin_source_id?: string | null;
 };
 function fail(error: string, status = 400) { return Response.json({ ok: false, error }, { status, headers: NO_STORE }); }
 function validId(value: unknown): value is string { return typeof value === "string" && /^[a-f0-9]{32}$/i.test(value); }
@@ -25,7 +26,7 @@ function validateDraft(title: unknown, body: unknown): { title: string; body: st
 }
 async function getArticle(projectId: string, id: string): Promise<Article | null> {
   const rows = await db()`
-    SELECT id, link, origin_source_name AS source_name, source_title, source_excerpt,
+    SELECT id, link, origin_source_name AS source_name, origin_source_id, source_title, source_excerpt,
            published_at, status, draft_title, draft_body, ai_mode, error_message,
            created_at, updated_at, published_at_actual, review_chat_id, review_message_id
     FROM articles WHERE id = ${id} AND project_id = ${projectId} LIMIT 1
@@ -139,9 +140,10 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       const article = await getArticle(projectId, id);
       if (!article || article.status !== "pending_review") return fail("این خبر دیگر در صف بررسی نیست.", 409);
       if (!(await isAiConfigured(projectId))) return fail("هیچ پروفایل AI فعال و قابل استفاده‌ای برای این پروژه تنظیم نشده است.", 503);
-      const draft = await createPersianDraft({ title: article.source_title, excerpt: article.source_excerpt || "", link: article.link }, projectId);
+      const draft = await createPersianDraft({ title: article.source_title, excerpt: article.source_excerpt || "", link: article.link }, projectId, article.origin_source_id ?? null);
       const rows = await sql`
-        UPDATE articles SET draft_title = ${draft.title}, draft_body = ${draft.body}, ai_mode = ${draft.mode}, error_message = NULL, updated_at = NOW()
+        UPDATE articles SET draft_title = ${draft.title}, draft_body = ${draft.body}, ai_mode = ${draft.mode},
+          applied_rule_ids = ${JSON.stringify(draft.ruleIds ?? [])}::jsonb, error_message = NULL, updated_at = NOW()
         WHERE id = ${id} AND project_id = ${projectId} AND status = 'pending_review' RETURNING id
       `;
       if (!rows.length) return fail("وضعیت خبر در زمان بازسازی تغییر کرد.", 409);

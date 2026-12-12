@@ -87,7 +87,7 @@ export function WorkspaceSettingsClient() {
     <main className="ws-members-page" dir="rtl">
       <header className="ws-simple-topbar"><Link href="/"><Icon name="forward" size={14}/> بازگشت به پروژه‌ها</Link><span>تنظیمات فضای کاری</span></header>
       <div className="ws-members-main">
-        <div className="ws-project-title-row"><div><div className="ws-eyebrow">فضای کاری / دسترسی‌ها</div><h1>تنظیمات فضای کاری</h1><p>مدیریت مرکزی مدیران و دسترسی ساخت پروژه‌ها؛ مستقل از اعضای هر پروژه.</p></div><Link href="/" className="ws-secondary">همه پروژه‌ها</Link></div>
+        <div className="ws-project-title-row"><div><div className="ws-eyebrow">فضای کاری / دسترسی‌ها</div><h1>تنظیمات فضای کاری</h1><p>مدیریت مرکزی مدیران و دسترسی ساخت پروژه‌ها؛ مستقل از اعضای هر پروژه.</p></div><div className="ws-project-actions"><Link href="/workspace/rules" className="ws-secondary">قوانین پرامپت</Link><Link href="/" className="ws-secondary">همه پروژه‌ها</Link></div></div>
         {error && <div className="ws-error" role="alert"><Icon name="alert" size={14}/>{error}<button onClick={() => void load()}>تلاش مجدد</button></div>}
         <section className="ws-project-panel">
           <div className="ws-panel-head"><div><h2>مدیران فضای کاری</h2><p>این افراد می‌توانند پروژه بسازند و تنظیمات مرکزی فضای کاری را مدیریت کنند.</p></div><button className="ws-primary" type="button" onClick={() => setModal(true)}><Icon name="plus" size={14}/>افزودن مدیر</button></div>

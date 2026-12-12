@@ -814,14 +814,15 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
         title: article.source_title,
         excerpt: article.source_excerpt || "",
         link: article.link
-      }, projectId);
+      }, projectId, article.origin_source_id);
       title = draft.title;
       body = draft.body;
       mode = draft.mode;
       await sql`
         UPDATE articles
         SET status = 'review_sending', draft_title = ${title}, draft_body = ${body},
-            ai_mode = ${mode}, error_message = NULL, updated_at = NOW()
+            ai_mode = ${mode}, applied_rule_ids = ${JSON.stringify(draft.ruleIds ?? [])}::jsonb,
+            error_message = NULL, updated_at = NOW()
         WHERE id = ${article.id} AND project_id = ${projectId} AND status = 'processing'
       `;
     } else {

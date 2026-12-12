@@ -29,6 +29,7 @@ const modules = [
   { title: "منابع خبری", description: "منابع دریافت خبر و زمان‌بندی آن‌ها", icon: "rss", href: "/sources", active: true },
   { title: "صف خبر", description: "بررسی و مدیریت پیش‌نویس‌ها", icon: "news", href: "/queue", active: true },
   { title: "استودیو هوش مصنوعی", description: "اتصال‌ها و پروفایل‌های پردازش", icon: "cpu", href: "/models", active: true },
+    { title: "قوانین پرامپت", description: "دستورهای ترجمه و ویرایش خبر", icon: "spark", href: "/rules", active: true },
   { title: "مقصدها و قوانین", description: "مقصدها و مسیرهای انتشار", icon: "send", href: "/control", active: true },
   { title: "زمان‌بندی", description: "زمان‌بندی دریافت و انتشار", icon: "sliders", href: "/scheduler", active: true },
   { title: "کتابخانه رسانه", description: "فایل‌ها و دارایی‌های پروژه", icon: "archive", href: "/media", active: true },

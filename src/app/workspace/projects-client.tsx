@@ -134,6 +134,7 @@ export function WorkspaceProjectsClient() {
         <Link href="/" className="ws-brand"><span className="ws-brand-mark">CE</span><span><b>مدیریت محتوا</b><small>فضای کاری پروژه‌ها</small></span></Link>
         <div className="ws-top-actions">
           <span className="ws-top-role">{workspaceRole === "owner" ? "مالک فضای کاری" : workspaceRole === "administrator" ? "مدیر فضای کاری" : "عضو"}</span>
+          {workspaceRole && ["owner", "administrator"].includes(workspaceRole) && <Link className="ws-icon-link" href="/workspace/rules" aria-label="قوانین پرامپت"><Icon name="spark" size={16}/></Link>}
           {workspaceRole && ["owner", "administrator"].includes(workspaceRole) && <Link className="ws-icon-link" href="/workspace/settings" aria-label="تنظیمات فضای کاری"><Icon name="sliders" size={16}/></Link>}
         </div>
       </header>

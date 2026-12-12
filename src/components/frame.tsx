@@ -28,6 +28,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: "پیکربندی",
     items: [
       { path: "/models", label: "هوش مصنوعی", icon: "cpu" },
+            { path: "/rules", label: "قوانین پرامپت", icon: "spark" },
       { path: "/control", label: "مقصدها و قوانین", icon: "send" },
       { path: "/scheduler", label: "زمان‌بندی", icon: "clock" },
       { path: "/media", label: "رسانه", icon: "image" }

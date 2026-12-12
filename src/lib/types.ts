@@ -27,4 +27,5 @@ export type Draft = {
   title: string;
   body: string;
   mode: "gemini" | "original";
+  ruleIds?: string[];
 };
