@@ -122,3 +122,9 @@
 @media (min-width: 860px) and (max-width: 1179px) {
   .dk { grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); }
 }
+.dk-bulk { display: flex; flex-wrap: wrap; gap: 8px; }
+.dk-row[data-selecting="true"] { padding-inline-end: 54px; }
+.dk-row:disabled { opacity: 0.4; }
+.dk-row[aria-pressed="true"] { background: var(--surface-2); }
+.dk-check { position: absolute; inset-inline-end: 16px; top: 16px; display: grid; place-items: center; width: 22px; height: 22px; border: 1.5px solid var(--line-3); border-radius: 7px; color: var(--brand-ink); transition: background 0.12s, border-color 0.12s; }
+.dk-check[data-on="true"] { border-color: var(--brand); background: var(--brand); }

@@ -111,12 +111,94 @@ export async function GET(request: Request, context: { params: Promise<{ project
     return fail("بارگذاری صف خبرهای پروژه انجام نشد.", 500);
   }
 }
+const DELETABLE_STATUSES = ["published", "rejected", "filtered", "superseded", "processing_failed", "pending_review", "discovered"];
+const PURGE_SCOPES = new Map<string, string[]>([
+  ["archive", ["rejected", "filtered", "superseded"]],
+  ["published", ["published"]],
+  ["failed", ["processing_failed"]]
+]);
+
+async function bulkDelete(
+  request: Request,
+  projectId: string,
+  payload: { action?: unknown; ids?: unknown; scope?: unknown; olderThanDays?: unknown }
+) {
+  const access = await authorizeProject(request, "queue.publish", projectId);
+  if (!access) return fail("دسترسی کافی برای حذف خبر ندارید.", 403);
+
+  let ids: string[] | null = null;
+  let statuses = DELETABLE_STATUSES;
+  let days: number | null = null;
+
+  if (payload.action === "delete") {
+    ids = Array.isArray(payload.ids) ? [...new Set(payload.ids.filter(validId))] : [];
+    if (ids.length === 0 || ids.length > 500) return fail("تعداد خبرهای انتخاب‌شده معتبر نیست.");
+  } else {
+    const scope = typeof payload.scope === "string" ? PURGE_SCOPES.get(payload.scope) : undefined;
+    const parsedDays = Number(payload.olderThanDays ?? 0);
+    if (!scope || !Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 3650) {
+      return fail("محدوده یا بازه‌ی پاکسازی معتبر نیست.");
+    }
+    statuses = scope;
+    days = parsedDays > 0 ? parsedDays : null;
+  }
+
+  const idsJson = ids ? JSON.stringify(ids) : null;
+  const statusJson = JSON.stringify(statuses);
+
+  try {
+    const rows = await db()`
+      WITH target AS (
+        SELECT a.id
+        FROM articles a
+        WHERE a.project_id = ${projectId}
+          AND a.status IN (SELECT jsonb_array_elements_text(${statusJson}::jsonb))
+          AND (${idsJson}::jsonb IS NULL OR a.id IN (SELECT jsonb_array_elements_text(${idsJson}::jsonb)))
+          AND (${days}::int IS NULL OR a.updated_at < NOW() - make_interval(days => ${days}::int))
+        ORDER BY a.updated_at ASC
+        LIMIT 5000
+      ), kept AS (
+        SELECT t.id
+        FROM target t
+        WHERE EXISTS (
+          SELECT 1 FROM article_deliveries d
+          WHERE d.project_id = ${projectId} AND d.article_id = t.id
+            AND d.status = 'sent' AND d.sent_at > NOW() - INTERVAL '48 hours'
+        )
+      ), removed AS (
+        DELETE FROM articles a
+        WHERE a.project_id = ${projectId}
+          AND a.id IN (SELECT id FROM target)
+          AND a.id NOT IN (SELECT id FROM kept)
+          AND a.status IN (SELECT jsonb_array_elements_text(${statusJson}::jsonb))
+        RETURNING a.id
+      )
+      SELECT (SELECT COUNT(*)::int FROM removed) AS removed,
+             (SELECT COUNT(*)::int FROM kept) AS kept
+    ` as unknown as Array<{ removed: number; kept: number }>;
+
+    const removed = Number(rows[0]?.removed || 0);
+    const kept = Number(rows[0]?.kept || 0);
+    await logActivity(
+      access.id,
+      payload.action === "delete" ? "article.delete" : "article.purge",
+      payload.action === "delete" ? "selection" : String(payload.scope),
+      `${removed} removed`,
+      projectId
+    );
+    return Response.json({ ok: true, removed, protectedCount: kept }, { headers: NO_STORE });
+  } catch (error) {
+    console.error("Project article delete failed:", error instanceof Error ? error.message : error);
+    return fail("حذف خبرها انجام نشد.", 500);
+  }
+}
 
 export async function POST(request: Request, context: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await context.params;
-  let payload: { action?: unknown; articleId?: unknown; title?: unknown; body?: unknown };
+  let payload: { action?: unknown; articleId?: unknown; title?: unknown; body?: unknown; ids?: unknown; scope?: unknown; olderThanDays?: unknown };
   try { payload = await request.json() as typeof payload; }
   catch { return fail("درخواست JSON معتبر نیست."); }
+  if (payload.action === "delete" || payload.action === "purge") return bulkDelete(request, projectId, payload);
   const action = payload.action as Action;
   if (!["save", "regenerate", "publish", "reject", "restore"].includes(action)) return fail("عملیات ناشناخته است.");
   const permission = action === "publish" || action === "restore" ? "queue.publish" : "queue.edit";

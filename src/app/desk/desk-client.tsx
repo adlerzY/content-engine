@@ -3,7 +3,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChangeEvent } from "react";
 import { Icon } from "@/components/icons";
-import { Badge, Modal, Shell, Skeleton, Toast } from "@/components/ui";
+import { Badge, Field, Modal, Shell, Skeleton, Toast } from "@/components/ui";
 import type { Tone } from "@/components/ui";
 import { apiFetch, prefetch, setResource, useResource } from "@/lib/client-api";
 import { useTelegram } from "@/lib/use-telegram";
@@ -40,6 +40,18 @@ type Item = { kind: "group"; key: string; label: string } | { kind: "row"; entry
 
 const NARROW_QUERY = "(max-width: 859px)";
 const EMPTY_ARTICLES: Article[] = [];
+const LOCKED = new Set(["scheduled", "publishing", "review_sending"]);
+const PURGE_OPTIONS = [
+  { value: "archive", label: "بایگانی (ردشده و فیلترشده)" },
+  { value: "published", label: "منتشرشده (قدیمی‌تر از ۴۸ ساعت)" },
+  { value: "failed", label: "خطای پردازش" }
+];
+const PURGE_AGES = [
+  { value: "0", label: "همه" },
+  { value: "7", label: "قدیمی‌تر از ۷ روز" },
+  { value: "30", label: "قدیمی‌تر از ۳۰ روز" },
+  { value: "90", label: "قدیمی‌تر از ۹۰ روز" }
+];
 
 const CATS: { key: Cat; label: string; statuses: string[]; empty: string }[] = [
   { key: "review", label: "برای بررسی", statuses: ["pending_review"], empty: "خبری منتظر تصمیم تو نیست." },
@@ -124,25 +136,33 @@ function subscribeNarrow(callback: () => void) {
 }
 const getNarrow = () => window.matchMedia(NARROW_QUERY).matches;
 
-const Row = memo(function Row({ article, stamp, current, onSelect, onWarm }: {
+const Row = memo(function Row({ article, stamp, current, selecting, checked, onSelect, onToggle, onWarm }: {
   article: Article;
   stamp: number;
   current: boolean;
+  selecting: boolean;
+  checked: boolean;
   onSelect: (id: string) => void;
+  onToggle: (id: string) => void;
   onWarm: (id: string) => void;
 }) {
   const tone = toneOf(article.status);
+  const locked = selecting && LOCKED.has(article.status);
   return (
     <button
       type="button"
       id={`dk-row-${article.id}`}
       className="dk-row"
       data-tone={tone}
-      aria-current={current ? "true" : undefined}
-      onClick={() => onSelect(article.id)}
-      onPointerEnter={() => onWarm(article.id)}
-      onFocus={() => onWarm(article.id)}
+      data-selecting={selecting ? "true" : undefined}
+      aria-current={!selecting && current ? "true" : undefined}
+      aria-pressed={selecting ? checked : undefined}
+      disabled={locked}
+      onClick={() => (selecting ? onToggle(article.id) : onSelect(article.id))}
+      onPointerEnter={() => { if (!selecting) onWarm(article.id); }}
+      onFocus={() => { if (!selecting) onWarm(article.id); }}
     >
+      {selecting && <span className="dk-check" data-on={checked ? "true" : undefined}>{checked && <Icon name="check" size={13} />}</span>}
       <span className="dk-row-title" dir="auto">{article.draft_title || article.source_title}</span>
       <span className="dk-row-meta">
         <i />
@@ -176,6 +196,13 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
   const searchRef = useRef<HTMLInputElement>(null);
   const pickedRef = useRef(false);
   const syncedRef = useRef("");
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purgeScope, setPurgeScope] = useState("archive");
+  const [purgeAge, setPurgeAge] = useState("30");
 
   const list = useResource<QueueList>(
     initData ? `queue:${projectId}` : null,
@@ -249,6 +276,102 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
     }
     return result;
   }, [visible]);
+    const selectable = useMemo(() => visible.filter((entry) => !LOCKED.has(entry.article.status)), [visible]);
+  const allPicked = selectable.length > 0 && picked.size === selectable.length;
+
+  useEffect(() => {
+    setPicked((current) => {
+      if (current.size === 0) return current;
+      const allowed = new Set(selectable.map((entry) => entry.article.id));
+      const next = new Set([...current].filter((id) => allowed.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [selectable]);
+
+  const togglePicked = useCallback((id: string) => {
+    haptic("tap");
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleAll = () => setPicked(allPicked ? new Set() : new Set(selectable.map((entry) => entry.article.id)));
+
+  const exitSelecting = () => {
+    setSelecting(false);
+    setPicked(new Set());
+  };
+
+  const runDelete = async () => {
+    if (!initData || bulkBusy || picked.size === 0) return;
+    const ids = [...picked];
+    setBulkBusy(true);
+    setToast(null);
+    let removed = 0;
+    try {
+      for (let index = 0; index < ids.length; index += 200) {
+        const result = await apiFetch<{ removed: number }>(endpoint, {
+          method: "POST",
+          initData,
+          projectId,
+          body: { action: "delete", ids: ids.slice(index, index + 200) }
+        });
+        removed += Number(result.removed || 0);
+      }
+      const skipped = ids.length - removed;
+      setDeleteOpen(false);
+      exitSelecting();
+      await reloadList();
+      haptic("success");
+      setToast({
+        tone: "ok",
+        message: skipped > 0
+          ? `${fa(removed)} خبر حذف شد. ${fa(skipped)} مورد چون در حال پردازش یا انتشار بود یا کمتر از ۴۸ ساعت پیش منتشر شده بود، حذف نشد.`
+          : `${fa(removed)} خبر حذف شد.`
+      });
+    } catch (reason) {
+      setDeleteOpen(false);
+      await reloadList();
+      haptic("error");
+      setToast({ tone: "error", message: reason instanceof Error ? reason.message : "حذف انجام نشد." });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const runPurge = async () => {
+    if (!initData || bulkBusy) return;
+    setBulkBusy(true);
+    setToast(null);
+    try {
+      const result = await apiFetch<{ removed: number; protectedCount: number }>(endpoint, {
+        method: "POST",
+        initData,
+        projectId,
+        body: { action: "purge", scope: purgeScope, olderThanDays: Number(purgeAge) }
+      });
+      setPurgeOpen(false);
+      exitSelecting();
+      await reloadList();
+      haptic("success");
+      const kept = Number(result.protectedCount || 0);
+      setToast({
+        tone: "ok",
+        message: kept > 0
+          ? `${fa(Number(result.removed || 0))} خبر حذف شد. ${fa(kept)} خبر منتشرشده‌ی کمتر از ۴۸ ساعت حفظ شد.`
+          : `${fa(Number(result.removed || 0))} خبر حذف شد.`
+      });
+    } catch (reason) {
+      setPurgeOpen(false);
+      haptic("error");
+      setToast({ tone: "error", message: reason instanceof Error ? reason.message : "پاکسازی انجام نشد." });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const selected = useMemo(() => articles.find((article) => article.id === selectedId) ?? null, [articles, selectedId]);
 
@@ -434,6 +557,28 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                 </label>
               )}
             </div>
+                        <div className="dk-bulk">
+              {selecting ? (
+                <>
+                  <button type="button" className="ce-btn ce-btn-sm" disabled={selectable.length === 0 || bulkBusy} onClick={toggleAll}>
+                    {allPicked ? "برداشتن انتخاب همه" : `انتخاب همه (${fa(selectable.length)})`}
+                  </button>
+                  <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={picked.size === 0 || bulkBusy} onClick={() => setDeleteOpen(true)}>
+                    <Icon name="trash" size={13} />
+                    حذف ({fa(picked.size)})
+                  </button>
+                  <button type="button" className="ce-btn ce-btn-sm ce-btn-ghost" disabled={bulkBusy} onClick={exitSelecting}>انصراف</button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="ce-btn ce-btn-sm" disabled={visible.length === 0} onClick={() => setSelecting(true)}>انتخاب</button>
+                  <button type="button" className="ce-btn ce-btn-sm" onClick={() => setPurgeOpen(true)}>
+                    <Icon name="trash" size={13} />
+                    پاکسازی گروهی
+                  </button>
+                </>
+              )}
+            </div>
             <div className="dk-filters" role="tablist" aria-label="دسته‌بندی خبرها">
               {CATS.map((item) => (
                 <button
@@ -476,7 +621,10 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                     article={item.entry.article}
                     stamp={item.entry.stamp}
                     current={selectedId === item.entry.article.id}
+                    selecting={selecting}
+                    checked={picked.has(item.entry.article.id)}
                     onSelect={openArticle}
+                    onToggle={togglePicked}
                     onWarm={warm}
                   />
                 )
@@ -661,6 +809,55 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
       >
         <p className="ce-quote" dir="auto">{publishPayload.title}</p>
         <p className="ce-help">پس از انتشار، پست در مقصدهای تعیین‌شده ارسال می‌شود و حذف خودکار ندارد.</p>
+      </Modal>
+            <Modal
+        open={deleteOpen}
+        onClose={() => { if (!bulkBusy) setDeleteOpen(false); }}
+        size="sm"
+        title={`${fa(picked.size)} خبر حذف شود؟`}
+        footer={
+          <>
+            <button type="button" className="ce-btn" disabled={bulkBusy} onClick={() => setDeleteOpen(false)}>انصراف</button>
+            <button type="button" className="ce-btn ce-btn-danger-solid" disabled={bulkBusy} onClick={() => void runDelete()}>
+              {bulkBusy && <span className="ce-spin" />}
+              حذف
+            </button>
+          </>
+        }
+      >
+        <p className="ce-help">خبرهای انتخاب‌شده برای همیشه از دیتابیس حذف می‌شوند. خبر حذف‌شده دوباره از فید دریافت نمی‌شود. خبرهای در حال پردازش یا انتشار و خبرهای منتشرشده‌ی کمتر از ۴۸ ساعت حذف نمی‌شوند.</p>
+      </Modal>
+
+      <Modal
+        open={purgeOpen}
+        onClose={() => { if (!bulkBusy) setPurgeOpen(false); }}
+        onSubmit={(event) => { event.preventDefault(); void runPurge(); }}
+        size="sm"
+        title="پاکسازی گروهی خبرها"
+        description="روی کل دیتابیس این پروژه اعمال می‌شود، نه فقط خبرهای نمایش‌داده‌شده."
+        footer={
+          <>
+            <button type="button" className="ce-btn" disabled={bulkBusy} onClick={() => setPurgeOpen(false)}>انصراف</button>
+            <button type="submit" className="ce-btn ce-btn-danger-solid" disabled={bulkBusy}>
+              {bulkBusy && <span className="ce-spin" />}
+              حذف
+            </button>
+          </>
+        }
+      >
+        <div className="ce-form">
+          <Field label="دسته">
+            <select className="ce-select" value={purgeScope} onChange={(event) => setPurgeScope(event.target.value)}>
+              {PURGE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </Field>
+          <Field label="بازه‌ی زمانی">
+            <select className="ce-select" value={purgeAge} onChange={(event) => setPurgeAge(event.target.value)}>
+              {PURGE_AGES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </Field>
+          <p className="ce-help">این کار قابل بازگشت نیست.</p>
+        </div>
       </Modal>
     </Shell>
   );
