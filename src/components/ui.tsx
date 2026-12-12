@@ -13,11 +13,6 @@ export type Tone = "neutral" | "ok" | "warn" | "err" | "info";
 
 const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-/**
- * Compatibility shell. The persistent chrome (sidebar, top bar, bottom bar) now
- * lives in the route layout, so navigation never remounts it. A page still
- * declares its title/actions/busy state here and renders its content inline.
- */
 export function Shell({ title, actions, busy, barHidden, children }: {
   title: string;
   actions?: ReactNode;
@@ -156,7 +151,6 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
   );
 }
 
-/** Shown instantly by route `loading.tsx` while the page chunk streams in. */
 export function PageSkeleton() {
   return (
     <div className="ce-page" aria-busy="true">
@@ -216,10 +210,15 @@ export function Modal({ open, onClose, title, description, size = "md", onSubmit
   children?: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+
+  useEffect(() => {
+    closeRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeRef.current(); };
     window.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -229,7 +228,7 @@ export function Modal({ open, onClose, title, description, size = "md", onSubmit
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

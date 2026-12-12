@@ -1,3 +1,4 @@
+import { WorkspaceFrame } from "@/components/frame";
 import { WorkspaceProjectsClient } from "@/app/workspace/projects-client";
 
 export const metadata = {
@@ -6,5 +7,9 @@ export const metadata = {
 };
 
 export default function HomePage() {
-  return <WorkspaceProjectsClient />;
+  return (
+    <WorkspaceFrame>
+      <WorkspaceProjectsClient />
+    </WorkspaceFrame>
+  );
 }

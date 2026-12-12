@@ -24,6 +24,17 @@ type RuleRow = {
   source_ids: unknown;
 };
 
+type ForkRow = {
+  name: string;
+  description: string;
+  content: string;
+  sort_order: number | string;
+  auto_attach: boolean;
+  link_enabled: boolean | null;
+  link_priority: number | string | null;
+  link_sources: unknown;
+};
+
 function fail(error: string, status = 400) {
   return Response.json({ ok: false, error }, { status, headers: NO_STORE });
 }
@@ -168,6 +179,49 @@ export async function POST(request: Request, context: { params: Promise<{ projec
       `;
       await logActivity(access.id, "prompt.update_link", ruleId, "", projectId);
       return Response.json({ ok: true }, { headers: NO_STORE });
+    }
+
+    if (action === "fork_rule") {
+      const ruleId = text(payload.ruleId, 80);
+      const rows = await sql`
+        SELECT r.name, r.description, r.content, r.sort_order, r.auto_attach,
+               l.enabled AS link_enabled, l.priority AS link_priority, l.source_ids AS link_sources
+        FROM prompt_rules r
+        LEFT JOIN project_prompt_rules l ON l.rule_id = r.id AND l.project_id = ${projectId}
+        WHERE r.id = ${ruleId} AND r.scope = 'global' AND r.enabled = TRUE
+        LIMIT 1
+      ` as unknown as ForkRow[];
+      const source = rows[0];
+      if (!source) return fail("قانون پیدا نشد.", 404);
+
+      const id = randomUUID();
+      const sortOrder = Number(source.sort_order) || 100;
+      const priority = source.link_priority === null || source.link_priority === undefined
+        ? sortOrder
+        : Number(source.link_priority) || sortOrder;
+      const enabled = source.link_enabled !== false;
+      const ids = idList(source.link_sources);
+      const copyName = `${source.name} (اختصاصی)`.slice(0, 100);
+
+      await sql.transaction((tx) => [
+        tx`
+          INSERT INTO prompt_rules (id, scope, project_id, name, description, content, auto_attach, enabled, sort_order, created_by)
+          VALUES (${id}, 'project', ${projectId}, ${copyName}, ${source.description}, ${source.content}, FALSE, TRUE, ${sortOrder}, ${access.id})
+        `,
+        tx`
+          INSERT INTO project_prompt_rules (project_id, rule_id, enabled, priority, source_ids)
+          VALUES (${projectId}, ${id}, ${enabled}, ${priority}, ${JSON.stringify(ids)}::jsonb)
+        `,
+        source.auto_attach
+          ? tx`
+              INSERT INTO project_prompt_rules (project_id, rule_id, enabled, updated_at)
+              VALUES (${projectId}, ${ruleId}, FALSE, NOW())
+              ON CONFLICT (project_id, rule_id) DO UPDATE SET enabled = FALSE, updated_at = NOW()
+            `
+          : tx`DELETE FROM project_prompt_rules WHERE project_id = ${projectId} AND rule_id = ${ruleId}`
+      ]);
+      await logActivity(access.id, "prompt.fork_rule", id, source.name, projectId);
+      return Response.json({ ok: true, ruleId: id }, { headers: NO_STORE });
     }
 
     if (action === "save_rule") {

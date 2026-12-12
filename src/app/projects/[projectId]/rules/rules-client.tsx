@@ -33,7 +33,16 @@ type Snapshot = {
 };
 type RuleForm = { id: string; name: string; description: string; content: string; priority: string; sourceIds: string[] };
 type LinkForm = { id: string; name: string; priority: string; sourceIds: string[] };
-type CallResult = { ok?: boolean; error?: string; prompt?: string; title?: string; summary?: string; provider?: string; model?: string };
+type CallResult = {
+  ok?: boolean;
+  error?: string;
+  ruleId?: string;
+  prompt?: string;
+  title?: string;
+  summary?: string;
+  provider?: string;
+  model?: string;
+};
 
 const TIER_LABELS: Record<Tier, string> = { core: "اصلی", library: "کتابخانه", project: "اختصاصی" };
 const TIER_TONES: Record<Tier, Tone> = { core: "info", library: "neutral", project: "warn" };
@@ -57,11 +66,13 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [link, setLink] = useState<LinkForm>(emptyLink);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [testOpen, setTestOpen] = useState(false);
   const [sampleTitle, setSampleTitle] = useState("");
   const [sampleExcerpt, setSampleExcerpt] = useState("");
   const [sampleSource, setSampleSource] = useState("");
   const [previewText, setPreviewText] = useState("");
   const [testText, setTestText] = useState("");
+  const [pendingEdit, setPendingEdit] = useState("");
 
   const endpoint = `/api/projects/${encodeURIComponent(projectId)}/prompt-rules`;
   const headers = useMemo(() => ({
@@ -87,6 +98,22 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
   }, [endpoint, initData, projectId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!pendingEdit || !data) return;
+    const target = data.rules.find((item) => item.id === pendingEdit);
+    if (!target) return;
+    setPendingEdit("");
+    setRule({
+      id: target.id,
+      name: target.name,
+      description: target.description,
+      content: target.content,
+      priority: String(target.priority),
+      sourceIds: target.source_ids
+    });
+    setRuleOpen(true);
+  }, [pendingEdit, data]);
 
   async function call(action: string, values: Record<string, unknown> = {}): Promise<CallResult | null> {
     setBusy(true);
@@ -153,6 +180,20 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
     if (!result) return;
     closeLink();
     setNotice("تنظیمات قانون برای این پروژه ذخیره شد.");
+    await load();
+  }
+
+  async function forkRule(item: Rule) {
+    const confirmed = await ask({
+      title: `نسخه‌ی اختصاصی «${item.name}» ساخته شود؟`,
+      description: "یک کپی قابل ویرایش فقط برای همین پروژه ساخته می‌شود. قانون اصلی برای این پروژه خاموش یا برداشته می‌شود و پروژه‌های دیگر تغییری نمی‌کنند.",
+      confirmLabel: "ساخت نسخه‌ی اختصاصی"
+    });
+    if (!confirmed) return;
+    const result = await call("fork_rule", { ruleId: item.id });
+    if (!result) return;
+    if (result.ruleId) setPendingEdit(result.ruleId);
+    setNotice("نسخه‌ی اختصاصی ساخته شد.");
     await load();
   }
 
@@ -225,6 +266,10 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
           </div>
           {data?.canManage && (
             <div className="ce-page-actions">
+              <button type="button" className="ce-btn" onClick={() => setTestOpen(true)}>
+                <Icon name="spark" size={14} />
+                پیش‌نمایش و تست
+              </button>
               <button type="button" className="ce-btn ce-btn-primary" onClick={() => setRuleOpen(true)}>
                 <Icon name="plus" size={14} />
                 قانون اختصاصی
@@ -285,6 +330,10 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
                         )}
                         {data.canManage && item.scope === "global" && (
                           <>
+                            <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void forkRule(item)}>
+                              <Icon name="edit" size={13} />
+                              ساخت نسخه‌ی اختصاصی
+                            </button>
                             <button type="button" className="ce-btn ce-btn-sm" onClick={() => editLink(item)}>
                               <Icon name="sliders" size={13} />
                               اولویت و منبع
@@ -319,10 +368,16 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
                           </div>
                         </div>
                         {data.canManage && (
-                          <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" disabled={busy} onClick={() => void attachRule(item)}>
-                            <Icon name="plus" size={13} />
-                            افزودن به پروژه
-                          </button>
+                          <div className="ce-actions">
+                            <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void forkRule(item)}>
+                              <Icon name="edit" size={13} />
+                              نسخه‌ی اختصاصی
+                            </button>
+                            <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" disabled={busy} onClick={() => void attachRule(item)}>
+                              <Icon name="plus" size={13} />
+                              افزودن به پروژه
+                            </button>
+                          </div>
                         )}
                       </div>
                     </article>
@@ -339,36 +394,6 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
                 label="فقط پیش‌نویس ساخته‌شده با AI پردازش شود"
               />
             </Card>
-
-            {data.canManage && (
-              <Card title="پیش‌نمایش و تست" description="پرامپت نهایی را ببین یا با یک نمونه خبر، خروجی واقعی AI را تست کن. تست از سهمیه مصرف می‌کند.">
-                <div className="ce-form">
-                  <Field label="عنوان نمونه">
-                    <input className="ce-input" dir="auto" value={sampleTitle} onChange={(event) => setSampleTitle(event.target.value)} maxLength={300} placeholder="خالی = نمونه‌ی پیش‌فرض انگلیسی" />
-                  </Field>
-                  <Field label="متن نمونه">
-                    <textarea className="ce-textarea" dir="auto" rows={3} value={sampleExcerpt} onChange={(event) => setSampleExcerpt(event.target.value)} maxLength={2500} />
-                  </Field>
-                  {data.sources.length > 0 && (
-                    <Field label="منبع نمونه" hint="برای قوانینی که به منبع خاصی محدود شده‌اند">
-                      <select className="ce-select" value={sampleSource} onChange={(event) => setSampleSource(event.target.value)}>
-                        <option value="">بدون منبع</option>
-                        {data.sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
-                      </select>
-                    </Field>
-                  )}
-                  <div className="ce-actions">
-                    <button type="button" className="ce-btn" disabled={busy} onClick={() => void runPreview()}>پیش‌نمایش پرامپت</button>
-                    <button type="button" className="ce-btn ce-btn-primary" disabled={busy} onClick={() => void runTest()}>
-                      <Icon name="spark" size={14} />
-                      تست با AI
-                    </button>
-                  </div>
-                  {previewText && <pre className="ce-code" dir="auto">{previewText}</pre>}
-                  {testText && <pre className="ce-code" dir="auto">{testText}</pre>}
-                </div>
-              </Card>
-            )}
           </>
         )}
       </div>
@@ -453,6 +478,41 @@ export function PromptRulesClient({ projectId }: { projectId: string }) {
               </div>
             </div>
           )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={testOpen}
+        onClose={() => setTestOpen(false)}
+        size="lg"
+        title="پیش‌نمایش و تست"
+        description="پرامپت نهایی را ببین یا با یک نمونه خبر، خروجی واقعی AI را تست کن. تست از سهمیه مصرف می‌کند."
+        footer={<button type="button" className="ce-btn" onClick={() => setTestOpen(false)}>بستن</button>}
+      >
+        <div className="ce-form">
+          <Field label="عنوان نمونه">
+            <input className="ce-input" dir="auto" value={sampleTitle} onChange={(event) => setSampleTitle(event.target.value)} maxLength={300} placeholder="خالی = نمونه‌ی پیش‌فرض انگلیسی" />
+          </Field>
+          <Field label="متن نمونه">
+            <textarea className="ce-textarea" dir="auto" rows={3} value={sampleExcerpt} onChange={(event) => setSampleExcerpt(event.target.value)} maxLength={2500} />
+          </Field>
+          {data && data.sources.length > 0 && (
+            <Field label="منبع نمونه" hint="برای قوانینی که به منبع خاصی محدود شده‌اند">
+              <select className="ce-select" value={sampleSource} onChange={(event) => setSampleSource(event.target.value)}>
+                <option value="">بدون منبع</option>
+                {data.sources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+              </select>
+            </Field>
+          )}
+          <div className="ce-actions">
+            <button type="button" className="ce-btn" disabled={busy} onClick={() => void runPreview()}>پیش‌نمایش پرامپت</button>
+            <button type="button" className="ce-btn ce-btn-primary" disabled={busy} onClick={() => void runTest()}>
+              <Icon name="spark" size={14} />
+              تست با AI
+            </button>
+          </div>
+          {previewText && <pre className="ce-code" dir="auto">{previewText}</pre>}
+          {testText && <pre className="ce-code" dir="auto">{testText}</pre>}
         </div>
       </Modal>
 

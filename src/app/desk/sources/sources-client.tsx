@@ -63,6 +63,8 @@ export function SourcesClient() {
   const [settings, setSettings] = useState<Settings>(emptySettings);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [name, setName] = useState("");
   const [feedUrl, setFeedUrl] = useState("");
@@ -103,6 +105,7 @@ export function SourcesClient() {
   function resetForm() {
     setEditingId(null);
     setFormOpen(false);
+    setAdvancedOpen(false);
     setName("");
     setFeedUrl("");
     setPollInterval(10);
@@ -117,13 +120,16 @@ export function SourcesClient() {
   }
 
   function beginEdit(source: Source) {
+    const include = asKeywords(source.include_keywords);
+    const exclude = asKeywords(source.exclude_keywords);
     setEditingId(source.id);
     setName(source.name);
     setFeedUrl(source.feed_url);
     setPollInterval(source.poll_interval_minutes);
-    setIncludeKeywords(asKeywords(source.include_keywords));
-    setExcludeKeywords(asKeywords(source.exclude_keywords));
+    setIncludeKeywords(include);
+    setExcludeKeywords(exclude);
     setSourceRetention(source.retention_days == null ? "" : String(source.retention_days));
+    setAdvancedOpen(Boolean(include || exclude || source.retention_days != null));
     setError("");
     setNotice("");
     setFormOpen(true);
@@ -219,6 +225,7 @@ export function SourcesClient() {
       });
       const result = await response.json() as { ok?: boolean; error?: string };
       if (!response.ok || !result.ok) throw new Error(result.error || "ذخیره تنظیمات انجام نشد.");
+      setSettingsOpen(false);
       setNotice("تنظیمات نگهداری ذخیره شد.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "خطای نامشخص.");
@@ -244,6 +251,10 @@ export function SourcesClient() {
             <p>مدیریت RSS و Atom، فاصله بررسی، فیلترها و نگهداری خبرها</p>
           </div>
           <div className="ce-page-actions">
+            <button type="button" className="ce-btn" onClick={() => setSettingsOpen(true)}>
+              <Icon name="sliders" size={14} />
+              سیاست نگهداری
+            </button>
             <button type="button" className="ce-btn ce-btn-primary" onClick={openCreate}>
               <Icon name="plus" size={14} />
               افزودن منبع
@@ -328,32 +339,6 @@ export function SourcesClient() {
             </details>
           </section>
         )}
-
-        <form className="ce-card" onSubmit={saveSettings}>
-          <header className="ce-card-head">
-            <div>
-              <h2>سیاست نگهداری داده‌ها</h2>
-              <p>حذف واقعی رکوردهای نهایی از دیتابیس؛ موارد حل‌نشده حفظ می‌شوند.</p>
-            </div>
-          </header>
-          <div className="ce-card-body">
-            <div className="ce-grid-3">
-              <Field label="خبرهای نهایی" hint="روز">
-                <input className="ce-input" type="number" min={1} max={365} value={settings.retentionDays} onChange={(event) => setSettings({ ...settings, retentionDays: Number(event.target.value) })} />
-              </Field>
-              <Field label="Dedup Registry" hint="روز">
-                <input className="ce-input" type="number" min={30} max={730} value={settings.dedupRetentionDays} onChange={(event) => setSettings({ ...settings, dedupRetentionDays: Number(event.target.value) })} />
-              </Field>
-              <Field label="تاریخچه اجراها" hint="روز">
-                <input className="ce-input" type="number" min={1} max={365} value={settings.logRetentionDays} onChange={(event) => setSettings({ ...settings, logRetentionDays: Number(event.target.value) })} />
-              </Field>
-            </div>
-          </div>
-          <footer className="ce-card-foot">
-            <p>خبرهای منتشرشده، ردشده و فیلترشده پس از پایان مهلت حذف می‌شوند. نگهداری اختصاصی هر منبع بر مقدار کلی اولویت دارد.</p>
-            <button type="submit" className="ce-btn ce-btn-primary ce-btn-sm" disabled={saving}>ذخیره سیاست نگهداری</button>
-          </footer>
-        </form>
       </div>
 
       <Modal
@@ -380,26 +365,68 @@ export function SourcesClient() {
           <Field label="آدرس RSS / Atom">
             <input className="ce-input" type="url" value={feedUrl} onChange={(event) => setFeedUrl(event.target.value)} required placeholder="https://example.com/feed.xml" dir="ltr" />
           </Field>
-          <div className="ce-grid-2">
-            <Field label="فاصله بررسی" hint="دقیقه">
-              <input className="ce-input" type="number" min={1} max={10080} value={pollInterval} onChange={(event) => setPollInterval(Number(event.target.value))} required />
-            </Field>
-            <Field label="نگهداری اختصاصی خبرها" hint="روز">
-              <input className="ce-input" type="number" min={1} max={365} value={sourceRetention} onChange={(event) => setSourceRetention(event.target.value)} placeholder={`پیش‌فرض: ${settings.retentionDays}`} />
-            </Field>
+          <Field label="فاصله بررسی" hint="دقیقه">
+            <input className="ce-input" type="number" min={1} max={10080} value={pollInterval} onChange={(event) => setPollInterval(Number(event.target.value))} required />
+          </Field>
+
+          <div>
+            <button type="button" className="ce-btn ce-btn-sm ce-btn-ghost" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((value) => !value)}>
+              <Icon name="sliders" size={13} />
+              {advancedOpen ? "بستن تنظیمات پیشرفته" : "تنظیمات پیشرفته"}
+            </button>
           </div>
-          <Field label="کلمات مجاز">
-            <textarea className="ce-textarea" rows={2} value={includeKeywords} onChange={(event) => setIncludeKeywords(event.target.value)} placeholder="مثلاً PlayStation، Xbox، Steam" />
-            <span className="ce-help">اگر خالی نباشد، وجود حداقل یکی از این کلمات در عنوان یا متن لازم است.</span>
-          </Field>
-          <Field label="کلمات غیرمجاز">
-            <textarea className="ce-textarea" rows={2} value={excludeKeywords} onChange={(event) => setExcludeKeywords(event.target.value)} placeholder="مثلاً Giveaway، Sponsored" />
-            <span className="ce-help">وجود هرکدام از این کلمات، خبر را با وضعیت «فیلتر شد» ثبت می‌کند و برای بررسی ارسال نمی‌شود.</span>
-          </Field>
+
+          {advancedOpen && (
+            <>
+              <Field label="نگهداری اختصاصی خبرها" hint="روز">
+                <input className="ce-input" type="number" min={1} max={365} value={sourceRetention} onChange={(event) => setSourceRetention(event.target.value)} placeholder={`پیش‌فرض: ${settings.retentionDays}`} />
+              </Field>
+              <Field label="کلمات مجاز">
+                <textarea className="ce-textarea" rows={2} value={includeKeywords} onChange={(event) => setIncludeKeywords(event.target.value)} placeholder="مثلاً PlayStation، Xbox، Steam" />
+                <span className="ce-help">اگر خالی نباشد، وجود حداقل یکی از این کلمات در عنوان یا متن لازم است.</span>
+              </Field>
+              <Field label="کلمات غیرمجاز">
+                <textarea className="ce-textarea" rows={2} value={excludeKeywords} onChange={(event) => setExcludeKeywords(event.target.value)} placeholder="مثلاً Giveaway، Sponsored" />
+                <span className="ce-help">وجود هرکدام از این کلمات، خبر را با وضعیت «فیلتر شد» ثبت می‌کند و برای بررسی ارسال نمی‌شود.</span>
+              </Field>
+            </>
+          )}
+
           <p className="ce-help">
             فقط فیدهای HTTPS عمومی پذیرفته می‌شوند. آدرس‌های داخلی، IP خصوصی و تغییرمسیر به مقصدهای خصوصی مسدود هستند.
             Workflow گیت‌هاب هر ۵ دقیقه اجرا می‌شود؛ برای فاصله‌های کوتاه‌تر، زمان‌بندی خارجی را هر دقیقه تنظیم کن.
           </p>
+        </div>
+      </Modal>
+
+      <Modal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSubmit={saveSettings}
+        size="sm"
+        title="سیاست نگهداری داده‌ها"
+        description="حذف واقعی رکوردهای نهایی از دیتابیس؛ موارد حل‌نشده حفظ می‌شوند."
+        footer={
+          <>
+            <button type="button" className="ce-btn" onClick={() => setSettingsOpen(false)}>انصراف</button>
+            <button type="submit" className="ce-btn ce-btn-primary" disabled={saving}>
+              {saving && <span className="ce-spin" />}
+              ذخیره
+            </button>
+          </>
+        }
+      >
+        <div className="ce-form">
+          <Field label="خبرهای نهایی" hint="روز">
+            <input className="ce-input" type="number" min={1} max={365} value={settings.retentionDays} onChange={(event) => setSettings({ ...settings, retentionDays: Number(event.target.value) })} />
+          </Field>
+          <Field label="Dedup Registry" hint="روز">
+            <input className="ce-input" type="number" min={30} max={730} value={settings.dedupRetentionDays} onChange={(event) => setSettings({ ...settings, dedupRetentionDays: Number(event.target.value) })} />
+          </Field>
+          <Field label="تاریخچه اجراها" hint="روز">
+            <input className="ce-input" type="number" min={1} max={365} value={settings.logRetentionDays} onChange={(event) => setSettings({ ...settings, logRetentionDays: Number(event.target.value) })} />
+          </Field>
+          <p className="ce-help">خبرهای منتشرشده، ردشده و فیلترشده پس از پایان مهلت حذف می‌شوند. نگهداری اختصاصی هر منبع بر مقدار کلی اولویت دارد.</p>
         </div>
       </Modal>
 
