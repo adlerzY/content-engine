@@ -53,12 +53,12 @@ const PURGE_AGES = [
   { value: "90", label: "قدیمی‌تر از ۹۰ روز" }
 ];
 
-const CATS: { key: Cat; label: string; statuses: string[]; empty: string }[] = [
-  { key: "review", label: "برای بررسی", statuses: ["pending_review"], empty: "خبری منتظر تصمیم تو نیست." },
-  { key: "working", label: "در پردازش", statuses: ["processing", "discovered", "processing_failed", "review_sending"], empty: "هیچ خبری در حال پردازش نیست." },
-  { key: "queued", label: "در صف انتشار", statuses: ["scheduled", "publishing"], empty: "صف انتشار خالی است." },
-  { key: "published", label: "منتشرشده", statuses: ["published"], empty: "هنوز خبری منتشر نشده است." },
-  { key: "archive", label: "بایگانی", statuses: ["rejected", "filtered", "superseded"], empty: "بایگانی خالی است." }
+const CATS: { key: Cat; label: string; short: string; statuses: string[]; empty: string }[] = [
+  { key: "review", label: "برای بررسی", short: "بررسی", statuses: ["pending_review"], empty: "خبری منتظر تصمیم تو نیست." },
+  { key: "working", label: "در پردازش", short: "پردازش", statuses: ["processing", "discovered", "processing_failed", "review_sending"], empty: "هیچ خبری در حال پردازش نیست." },
+  { key: "queued", label: "در صف انتشار", short: "صف", statuses: ["scheduled", "publishing"], empty: "صف انتشار خالی است." },
+  { key: "published", label: "منتشرشده", short: "منتشر", statuses: ["published"], empty: "هنوز خبری منتشر نشده است." },
+  { key: "archive", label: "بایگانی", short: "بایگانی", statuses: ["rejected", "filtered", "superseded"], empty: "بایگانی خالی است." }
 ];
 const CAT_OF: Record<string, Cat> = Object.fromEntries(
   CATS.flatMap((cat) => cat.statuses.map((status) => [status, cat.key] as [string, Cat]))
@@ -556,29 +556,29 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                   <Icon name="down" size={14} />
                 </label>
               )}
-            </div>
-                        <div className="dk-bulk">
-              {selecting ? (
+              {!selecting && (
                 <>
-                  <button type="button" className="ce-btn ce-btn-sm" disabled={selectable.length === 0 || bulkBusy} onClick={toggleAll}>
-                    {allPicked ? "برداشتن انتخاب همه" : `انتخاب همه (${fa(selectable.length)})`}
+                  <button type="button" className="dk-tool-btn" aria-label="انتخاب" title="انتخاب" disabled={visible.length === 0} onClick={() => setSelecting(true)}>
+                    <Icon name="check" size={18} />
                   </button>
-                  <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={picked.size === 0 || bulkBusy} onClick={() => setDeleteOpen(true)}>
-                    <Icon name="trash" size={13} />
-                    حذف ({fa(picked.size)})
-                  </button>
-                  <button type="button" className="ce-btn ce-btn-sm ce-btn-ghost" disabled={bulkBusy} onClick={exitSelecting}>انصراف</button>
-                </>
-              ) : (
-                <>
-                  <button type="button" className="ce-btn ce-btn-sm" disabled={visible.length === 0} onClick={() => setSelecting(true)}>انتخاب</button>
-                  <button type="button" className="ce-btn ce-btn-sm" onClick={() => setPurgeOpen(true)}>
-                    <Icon name="trash" size={13} />
-                    پاکسازی گروهی
+                  <button type="button" className="dk-tool-btn" aria-label="پاکسازی گروهی" title="پاکسازی گروهی" onClick={() => setPurgeOpen(true)}>
+                    <Icon name="trash" size={18} />
                   </button>
                 </>
               )}
             </div>
+            {selecting && (
+              <div className="dk-bulk">
+                <button type="button" className="ce-btn ce-btn-sm" disabled={selectable.length === 0 || bulkBusy} onClick={toggleAll}>
+                  {allPicked ? "برداشتن انتخاب همه" : `انتخاب همه (${fa(selectable.length)})`}
+                </button>
+                <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={picked.size === 0 || bulkBusy} onClick={() => setDeleteOpen(true)}>
+                  <Icon name="trash" size={13} />
+                  حذف ({fa(picked.size)})
+                </button>
+                <button type="button" className="ce-btn ce-btn-sm ce-btn-ghost" disabled={bulkBusy} onClick={exitSelecting}>انصراف</button>
+              </div>
+            )}
             <div className="dk-filters" role="tablist" aria-label="دسته‌بندی خبرها">
               {CATS.map((item) => (
                 <button
@@ -590,7 +590,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                   data-alert={item.key === "working" && attention > 0 ? "true" : undefined}
                   onClick={() => setCat(item.key)}
                 >
-                  {item.label}
+                  <span className="dk-chip-s">{item.short}</span>
                   <em>{fa(counts[item.key])}</em>
                 </button>
               ))}
