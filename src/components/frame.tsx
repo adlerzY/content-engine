@@ -42,7 +42,8 @@ const PROJECT_GROUPS: NavGroup[] = [
     label: "کار روزانه",
     items: [
       { path: "/queue", label: "میز خبر", icon: "inbox" },
-      { path: "/sources", label: "منابع خبری", icon: "rss" }
+      { path: "/sources", label: "منابع خبری", icon: "rss" },
+      { path: "/media-jobs", label: "کارهای رسانه", icon: "clock" }
     ]
   },
   {

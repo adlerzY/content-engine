@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { resolveBotToken, telegramCall } from "@/lib/bots";
-import { sendMedia } from "@/lib/media";
+import { deliverPost, parsePostMedia } from "@/lib/tg-media";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { closeReviewMirrors } from "@/lib/review-mirrors";
 import { editArticleStatusMessage, editReviewMessage, escapeHtml, telegramRequest } from "@/lib/telegram";
@@ -37,22 +37,6 @@ type Candidate = {
 };
 export type DispatchSummary = { sent: number; failed: number; skipped: boolean; more: boolean };
 const MAX_DELIVERY_ATTEMPTS = 5;
-
-function firstMedia(value: unknown): { kind: "image" | "video"; url: string } | null {
-  let list = value;
-  if (typeof list === "string") {
-    try { list = JSON.parse(list) as unknown; } catch { return null; }
-  }
-  if (!Array.isArray(list)) return null;
-  for (const entry of list) {
-    if (!entry || typeof entry !== "object") continue;
-    const record = entry as Record<string, unknown>;
-    if ((record.kind === "image" || record.kind === "video") && typeof record.url === "string") {
-      return { kind: record.kind, url: record.url };
-    }
-  }
-  return null;
-}
 
 async function acquireLock(name: string, seconds: number): Promise<boolean> {
   const rows = await db()`
@@ -336,22 +320,13 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
       try {
         const token = await resolveBotToken(projectId, item.bot_id);
         const html = renderPost(item);
-        const media = firstMedia(item.workflow_media);
-        let message: { message_id: number } | null = null;
-        if (media && html.length <= 1000) {
-          try {
-            const sentMedia = await sendMedia({ token, chatId: item.chat_id, kind: media.kind, url: media.url, caption: html });
-            message = { message_id: sentMedia.messageId };
-          } catch {
-            message = null;
-          }
-        }
-        if (!message) {
-          message = await telegramCall<{ message_id: number }>(token, "sendMessage", {
-            chat_id: item.chat_id, text: html, parse_mode: "HTML",
-            link_preview_options: { is_disabled: false }
-          }, 15_000);
-        }
+        const delivered = await deliverPost({
+          token,
+          chatId: item.chat_id,
+          html,
+          media: parsePostMedia(item.workflow_media, item.bot_id)
+        });
+        const message = { message_id: delivered.messageId };
         await sql`
           UPDATE article_deliveries
           SET status = 'sent', message_id = ${message.message_id}, sent_at = NOW(), error_message = NULL, updated_at = NOW()

@@ -1,6 +1,8 @@
 import { db } from "@/lib/db";
 import { runAgent } from "@/lib/ai";
-import { extractMediaUrls, planMedia, runDownloader } from "@/lib/media";
+import { extractMediaUrls, planMedia, runDownloader, type Classified } from "@/lib/media";
+import { extractArticleMedia } from "@/lib/media-extract";
+import { cachedFile, createJobs, jobsFor, loadTelegramBots, pump, sweep, type JobSeed, type TgBot } from "@/lib/tg-downloader";
 import { loadDownloaderSpec } from "@/lib/graph-store";
 import { safeHttp } from "@/lib/safe-http";
 import type { MediaRoute } from "@/lib/graph-types";
@@ -20,6 +22,18 @@ function failure(message: string, retryable = false): Error {
   const error = new Error(message) as Error & { retryable?: boolean };
   error.retryable = retryable;
   return error;
+}
+
+function waiting(waitMs: number): Error {
+  const error = new Error("در انتظار پاسخ بات دانلودر.") as Error & { waitMs?: number; retryable?: boolean };
+  error.waitMs = waitMs;
+  error.retryable = false;
+  return error;
+}
+
+function platformsOf(config: unknown): string[] {
+  const value = isRecord(config) ? config.platforms : null;
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
 function listOf<T>(value: unknown): T[] {
@@ -112,46 +126,124 @@ const media: NodeHandler = {
   async execute(ctx) {
     const cfg = ctx.config;
     const item = ctx.input;
-    const wantImages = cfg.extractImages !== false;
-    const wantVideos = cfg.extractVideos !== false;
-    const found = extractMediaUrls({
-      imageUrl: text(item.imageUrl) || null,
-      excerpt: text(item.excerpt) || text(item.body),
-      link: null
-    }).filter((entry) => (entry.kind === "image" && wantImages) || (entry.kind === "video" && wantVideos));
     const existing = Array.isArray(item.media) ? item.media as MediaEntry[] : [];
-    if (found.length === 0) return { output: { ...item, media: existing }, meta: { found: 0 } };
-
-    const botRows = await db()`
-      SELECT id, name, enabled FROM graph_bots WHERE project_id = ${ctx.projectId} AND role = 'downloader'
-    ` as unknown as Array<{ id: string; name: string; enabled: boolean }>;
-    const bots = new Map(botRows.map((row) => [row.id, { id: row.id, name: row.name, enabled: Boolean(row.enabled) }] as [string, { id: string; name: string; enabled: boolean }]));
     const maxMb = clampInt(cfg.maxDirectMb, 1, 20, 20);
-    const plan = await planMedia(found, routesOf(cfg), bots, { preferDirect: cfg.preferDirectUrl !== false, maxMb });
+    let jobs = await jobsFor(ctx.runId, ctx.node.id);
+    let tier = "";
+    let scope = "";
+    let pageError = "";
+
+    if (jobs.length === 0) {
+      const lead = text(item.imageUrl) || null;
+      const link = text(item.link);
+      const wantImages = cfg.extractImages !== false;
+      const wantVideos = cfg.extractVideos !== false;
+      let found: Classified[] = [];
+
+      if (cfg.scanArticlePage !== false && link) {
+        try {
+          const report = await extractArticleMedia({
+            link,
+            lead,
+            timeoutMs: Math.max(2_500, Math.min(8_000, ctx.deadline - Date.now() - 7_000))
+          });
+          found = report.items;
+          tier = report.tier;
+          scope = report.scope;
+        } catch (error) {
+          pageError = error instanceof Error ? error.message : "خواندن صفحه مقاله ناموفق بود.";
+        }
+      }
+      if (found.length === 0) {
+        found = extractMediaUrls({ imageUrl: lead, excerpt: text(item.excerpt) || text(item.body), link: null });
+      }
+      found = found
+        .filter((entry) => (entry.kind === "image" && wantImages) || (entry.kind === "video" && wantVideos))
+        .slice(0, 8);
+
+      if (found.length === 0) {
+        return { output: { ...item, media: existing }, meta: { found: 0, tier, scope, pageError } };
+      }
+
+      const botRows = await db()`
+        SELECT id, name, enabled, config FROM graph_bots WHERE project_id = ${ctx.projectId} AND role = 'downloader'
+      ` as unknown as Array<{ id: string; name: string; enabled: boolean; config: unknown }>;
+      const bots = new Map(botRows.map((row) => [
+        row.id,
+        { id: row.id, name: row.name, enabled: Boolean(row.enabled), platforms: platformsOf(row.config) }
+      ] as [string, { id: string; name: string; enabled: boolean; platforms: string[] }]));
+      const plan = await planMedia(found, routesOf(cfg), bots, { preferDirect: cfg.preferDirectUrl !== false, maxMb });
+      const telegramBots = new Map((await loadTelegramBots(ctx.projectId)).map((bot) => [bot.id, bot] as [string, TgBot]));
+      const seeds: JobSeed[] = [];
+
+      for (const [index, entry] of plan.entries()) {
+        const kind: "image" | "video" = entry.kind === "image" ? "image" : "video";
+        const common = { order: index, url: entry.url, kind, platform: entry.platform };
+
+        if (entry.method === "direct") {
+          seeds.push({ ...common, method: "direct" });
+          continue;
+        }
+        if (entry.method !== "downloader") {
+          seeds.push({ ...common, method: "skip", reason: entry.reason });
+          continue;
+        }
+        if (ctx.mock) {
+          seeds.push({ ...common, method: "skip", reason: "حالت Mock" });
+          continue;
+        }
+
+        const telegram = telegramBots.get(entry.botId);
+        if (telegram) {
+          const cached = cfg.reuseTelegramFiles === false ? null : await cachedFile(ctx.projectId, entry.url);
+          if (cached) {
+            seeds.push({ ...common, method: "cache", fileId: cached.fileId, fileKind: cached.fileKind });
+          } else {
+            seeds.push({ ...common, method: "downloader", botId: telegram.id, chatRef: telegram.chatRef, waitSeconds: telegram.waitSeconds });
+          }
+          continue;
+        }
+
+        const result = await runDownloader(await loadDownloaderSpec(ctx.projectId, entry.botId), entry.url, maxMb);
+        if (result.ok) seeds.push({ ...common, url: result.fileUrl, kind: "video", method: "direct" });
+        else seeds.push({ ...common, method: "skip", reason: result.reason });
+      }
+
+      await createJobs(ctx.projectId, ctx.runId, ctx.node.id, ctx.article?.id ?? null, seeds);
+      await pump(ctx.projectId);
+      jobs = await jobsFor(ctx.runId, ctx.node.id);
+    }
+
+    if (jobs.some((job) => job.status === "queued" || job.status === "sent")) {
+      await sweep(ctx.projectId);
+      jobs = await jobsFor(ctx.runId, ctx.node.id);
+      if (jobs.some((job) => job.status === "queued" || job.status === "sent")) throw waiting(30_000);
+    }
 
     const collected: MediaEntry[] = [];
     const skipped: MediaEntry[] = [];
-    for (const entry of plan) {
-      if (entry.method === "direct") {
-        collected.push({ kind: entry.kind === "video" ? "video" : "image", url: entry.url, method: "direct" });
-      } else if (entry.method === "downloader" && !ctx.mock) {
-        const result = await runDownloader(await loadDownloaderSpec(ctx.projectId, entry.botId), entry.url, maxMb);
-        if (result.ok) collected.push({ kind: "video", url: result.fileUrl, method: "downloader", verified: result.verified });
-        else skipped.push({ url: entry.url, reason: result.reason });
+    for (const job of jobs) {
+      if (job.status === "done") {
+        collected.push(job.file_id
+          ? { kind: job.kind, url: job.source_url, fileId: job.file_id, fileKind: job.file_kind || "video", method: job.method, botId: "system", platform: job.platform }
+          : { kind: job.kind, url: job.source_url, method: "direct", platform: job.platform });
       } else {
-        skipped.push({ url: entry.url, reason: entry.reason });
+        skipped.push({ url: job.source_url, status: job.status, reason: job.error || job.last_text || "" });
       }
     }
 
+    if (cfg.failOnMissing === true && skipped.some((entry) => entry.status === "failed" || entry.status === "timeout")) {
+      throw failure("دریافت حداقل یکی از ویدیوها ناموفق بود.", false);
+    }
+
     const merged = dedupeMedia([...existing, ...collected]);
-    const firstImage = merged.find((entry) => entry.kind === "image");
+    const firstImage = merged.find((entry) => entry.kind === "image" && text(entry.url) && !entry.fileId);
     return {
       output: { ...item, media: merged, imageUrl: firstImage ? text(firstImage.url) : item.imageUrl },
-      meta: { found: found.length, collected: collected.length, skipped }
+      meta: { found: jobs.length, collected: collected.length, skipped, tier, scope, pageError }
     };
   }
 };
-
 const aiAgent: NodeHandler = {
   kind: "ai_agent",
   requires: ["title", "body"],

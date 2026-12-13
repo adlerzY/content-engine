@@ -16,6 +16,11 @@ type Form = {
   role: BotRole;
   token: string;
   enabled: boolean;
+  transport: "telegram" | "http";
+  chatRef: string;
+  template: string;
+  waitSeconds: string;
+  platforms: string;
   endpoint: string;
   method: string;
   authHeader: string;
@@ -32,6 +37,11 @@ const EMPTY: Form = {
   role: "publisher",
   token: "",
   enabled: true,
+  transport: "telegram",
+  chatRef: "",
+  template: "{url}",
+  waitSeconds: "180",
+  platforms: "",
   endpoint: "",
   method: "POST",
   authHeader: "authorization",
@@ -71,6 +81,11 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
       role: bot.role,
       token: "",
       enabled: bot.enabled,
+      transport: bot.transport === "telegram_bot" ? "telegram" : "http",
+      chatRef: String(c.chatRef || ""),
+      template: String(c.template || "{url}"),
+      waitSeconds: String(c.waitSeconds || "180"),
+      platforms: Array.isArray(c.platforms) ? (c.platforms as string[]).join(", ") : "",
       endpoint: String(c.endpoint || ""),
       method: String(c.method || "POST"),
       authHeader: String(c.authHeader || "authorization"),
@@ -96,16 +111,21 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
       role: form.role,
       token: form.token,
       enabled: form.enabled,
-      config: form.role === "downloader" ? {
-        endpoint: form.endpoint,
-        method: form.method,
-        authHeader: form.authHeader,
-        authScheme: form.authScheme,
-        requestField: form.requestField,
-        resultPath: form.resultPath,
-        echoPath: form.echoPath,
-        timeoutSeconds: Number(form.timeout)
-      } : {}
+      config: form.role === "downloader"
+        ? form.transport === "telegram"
+          ? { transport: "telegram", chatRef: form.chatRef, template: form.template, waitSeconds: Number(form.waitSeconds), platforms: form.platforms }
+          : {
+              transport: "http",
+              endpoint: form.endpoint,
+              method: form.method,
+              authHeader: form.authHeader,
+              authScheme: form.authScheme,
+              requestField: form.requestField,
+              resultPath: form.resultPath,
+              echoPath: form.echoPath,
+              timeoutSeconds: Number(form.timeout)
+            }
+        : {}
     });
     if (result) closeForm();
   }
@@ -240,12 +260,48 @@ export function BotsPanel({ open, data, busy, canManage, onClose, onAct }: {
               </select>
             </label>
           </div>
-          <label className="ce-field">
-            <span className="ce-label">{form.role === "publisher" ? "توکن Bot" : "کلید API"} <small>{form.id ? "خالی = بدون تغییر" : form.role === "downloader" ? "اختیاری" : "الزامی"}</small></span>
-            <input className="ce-input" dir="ltr" type="password" autoComplete="new-password" value={form.token} onChange={(e) => set("token", e.target.value)} required={form.role === "publisher" && !form.id} />
-          </label>
+          {!(form.role === "downloader" && form.transport === "telegram") && (
+            <label className="ce-field">
+              <span className="ce-label">{form.role === "publisher" ? "توکن Bot" : "کلید API"} <small>{form.id ? "خالی = بدون تغییر" : form.role === "downloader" ? "اختیاری" : "الزامی"}</small></span>
+              <input className="ce-input" dir="ltr" type="password" autoComplete="new-password" value={form.token} onChange={(e) => set("token", e.target.value)} required={form.role === "publisher" && !form.id} />
+            </label>
+          )}
 
           {form.role === "downloader" && (
+            <label className="ce-field">
+              <span className="ce-label">نوع اتصال</span>
+              <select className="ce-select" value={form.transport} disabled={Boolean(form.id)} onChange={(e) => set("transport", e.target.value as Form["transport"])}>
+                <option value="telegram">بات تلگرام (ارسال لینک و دریافت فایل)</option>
+                <option value="http">HTTP API</option>
+              </select>
+            </label>
+          )}
+
+          {form.role === "downloader" && form.transport === "telegram" && (
+            <>
+              <p className="ce-help">درخواست‌ها با بات سیستم به این بات می‌روند. Bot-to-Bot Communication Mode باید برای بات سیستم و (طبق مستندات تلگرام) برای بات دانلودر فعال باشد. فایل دریافتی با file_id فقط از طریق بات سیستم قابل ارسال است.</p>
+              <div className="ce-grid-2">
+                <label className="ce-field">
+                  <span className="ce-label">شناسه بات دانلودر <small>عددی یا @username</small></span>
+                  <input className="ce-input" dir="ltr" value={form.chatRef} onChange={(e) => set("chatRef", e.target.value)} required />
+                </label>
+                <label className="ce-field">
+                  <span className="ce-label">قالب پیام <small>{"{url}"} جای لینک</small></span>
+                  <input className="ce-input" dir="ltr" value={form.template} onChange={(e) => set("template", e.target.value)} />
+                </label>
+                <label className="ce-field">
+                  <span className="ce-label">پلتفرم‌ها <small>مثل youtube, twitter</small></span>
+                  <input className="ce-input" dir="ltr" value={form.platforms} onChange={(e) => set("platforms", e.target.value)} />
+                </label>
+                <label className="ce-field">
+                  <span className="ce-label">مهلت انتظار <small>ثانیه، ۲۰ تا ۹۰۰</small></span>
+                  <input className="ce-input" type="number" min={20} max={900} value={form.waitSeconds} onChange={(e) => set("waitSeconds", e.target.value)} />
+                </label>
+              </div>
+            </>
+          )}
+
+          {form.role === "downloader" && form.transport === "http" && (
             <>
               <p className="ce-help">Bot API تلگرام اجازهٔ گفتگوی مستقیم بات با بات دیگر را نمی‌دهد؛ بنابراین Downloader فقط از طریق API/HTTP خود سرویس متصل می‌شود.</p>
               <label className="ce-field">

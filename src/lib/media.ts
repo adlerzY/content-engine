@@ -133,43 +133,41 @@ export async function probeDirect(url: string, maxMb: number): Promise<ProbeResu
 export async function planMedia(
   items: Classified[],
   routes: MediaRoute[],
-  bots: Map<string, { id: string; name: string; enabled: boolean }>,
+  bots: Map<string, { id: string; name: string; enabled: boolean; platforms?: string[] }>,
   options: { preferDirect: boolean; maxMb: number }
 ): Promise<PlanItem[]> {
-  const plan: PlanItem[] = [];
-  for (const item of items.slice(0, 8)) {
+  return Promise.all(items.slice(0, 8).map(async (item): Promise<PlanItem> => {
     const route = matchRoute(routes, item);
     const base = { url: item.url, kind: item.kind, platform: item.platform, botId: "", botName: "", routeId: route?.id || "" };
 
     if (route?.mode === "downloader") {
       const bot = bots.get(route.botId);
       if (!bot || !bot.enabled) {
-        plan.push({ ...base, method: "skip", reason: "Downloader Bot این مسیر پیدا نشد یا غیرفعال است." });
-      } else {
-        plan.push({ ...base, method: "downloader", botId: bot.id, botName: bot.name, reason: "مطابق مسیر تعریف‌شده." });
+        return { ...base, method: "skip", reason: "Downloader Bot این مسیر پیدا نشد یا غیرفعال است." };
       }
-      continue;
+      return { ...base, method: "downloader", botId: bot.id, botName: bot.name, reason: "مطابق مسیر تعریف‌شده." };
+    }
+
+    const fallback = !route && item.platform
+      ? [...bots.values()].find((bot) => bot.enabled && (bot.platforms || []).includes(item.platform))
+      : undefined;
+    if (fallback) {
+      return { ...base, method: "downloader", botId: fallback.id, botName: fallback.name, reason: "مطابق پلتفرم ثبت‌شده برای Bot." };
     }
 
     if (options.preferDirect || route?.mode === "direct") {
       const probe = await probeDirect(item.url, options.maxMb);
-      if (probe.ok) {
-        plan.push({ ...base, method: "direct", reason: probe.reason || "ارسال مستقیم با URL ممکن است." });
-      } else {
-        plan.push({
-          ...base,
-          method: "skip",
-          reason: route ? probe.reason : `${probe.reason} برای این آدرس Downloader Bot تعیین نشده است.`
-        });
-      }
-      continue;
+      if (probe.ok) return { ...base, method: "direct", reason: probe.reason || "ارسال مستقیم با URL ممکن است." };
+      return {
+        ...base,
+        method: "skip",
+        reason: route ? probe.reason : `${probe.reason} برای این آدرس Downloader Bot تعیین نشده است.`
+      };
     }
 
-    plan.push({ ...base, method: "skip", reason: "ارسال مستقیم غیرفعال است و مسیر Downloader تعریف نشده." });
-  }
-  return plan;
+    return { ...base, method: "skip", reason: "ارسال مستقیم غیرفعال است و مسیر Downloader تعریف نشده." };
+  }));
 }
-
 function getPath(value: unknown, path: string): unknown {
   let current: unknown = value;
   for (const part of path.split(".").filter(Boolean)) {

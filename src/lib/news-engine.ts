@@ -13,6 +13,7 @@ import { findPublishedWorkflow, purgeWorkflowHistory } from "@/lib/workflow/stor
 import { startLiveRunForArticle, tickWorkflows } from "@/lib/workflow/executor";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { sendReviewMirrors } from "@/lib/review-mirrors";
+import { sweep as sweepMediaJobs } from "@/lib/tg-downloader";
 
 type NewsSource = {
   id: string;
@@ -675,6 +676,9 @@ export async function runNewsTick(): Promise<{
       }
     }
 
+    await sweepMediaJobs(projectId).catch((error) => {
+      console.error("Media job sweep failed:", error instanceof Error ? error.message : error);
+    });
     const dispatched = await dispatchDeliveries({ max: 1, projectId });
     if (dispatched.sent + dispatched.failed > 0) {
       return {

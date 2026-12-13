@@ -479,10 +479,18 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
       } catch (error) {
         const message = error instanceof Error ? error.message : "خطای نامشخص در اجرای مرحله.";
         const flagged = error && typeof error === "object" && "retryable" in error ? (error as { retryable?: boolean }).retryable : undefined;
+        const waitMs = error && typeof error === "object" && "waitMs" in error ? Number((error as { waitMs?: unknown }).waitMs) : 0;
         step.error = message;
         step.finishedAt = Date.now();
         step.durationMs = step.finishedAt - (step.startedAt || step.finishedAt);
-        if (flagged !== false && step.attempts <= node.runtime.retries) {
+        if (waitMs > 0) {
+          step.status = "waiting";
+          step.attempts = Math.max(0, step.attempts - 1);
+          step.error = null;
+          step.finishedAt = null;
+          step.durationMs = null;
+          step.nextAttemptAt = Date.now() + waitMs;
+        } else if (flagged !== false && step.attempts <= node.runtime.retries) {
           step.status = "waiting";
           step.nextAttemptAt = Date.now() + Math.min(300, 5 * 2 ** (step.attempts - 1)) * 1000;
         } else {

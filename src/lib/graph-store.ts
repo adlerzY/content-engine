@@ -10,6 +10,7 @@ import { findOwnershipConflicts, ownershipMessage, publishedSourceIds } from "@/
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { resolveBotToken, telegramCall } from "@/lib/bots";
 import { classifyUrl, planMedia, runDownloader, type DownloaderSpec } from "@/lib/media";
+import { loadTelegramBots, startProbe } from "@/lib/tg-downloader";
 import { isExtendedKind, sanitizeAgentNode, sanitizeExtendedConfig, sanitizeLocals, sanitizeRuntime } from "@/lib/workflow/node-config";
 import { safeHttp } from "@/lib/safe-http";
 import {
@@ -518,6 +519,8 @@ async function sanitizeComponentConfig(kind: NodeKind, input: Cfg, projectId: st
       extractVideos: bool(input.extractVideos, true),
       preferDirectUrl: bool(input.preferDirectUrl, true),
       reuseTelegramFiles: bool(input.reuseTelegramFiles, true),
+      scanArticlePage: bool(input.scanArticlePage, true),
+      failOnMissing: bool(input.failOnMissing, false),
       maxDirectMb: intIn(input.maxDirectMb, 1, 20, 20)
     };
   }
@@ -663,10 +666,14 @@ async function checkBot(projectId: string, botId: string): Promise<Health> {
       health = { status: "ok", detail: me.username ? `@${me.username} در دسترس است.` : "Bot در دسترس است." };
     } else {
       const cfg = obj(row.config);
-      const response = await safeHttp({ url: str(cfg.endpoint), method: "HEAD", timeoutMs: 7_000 });
-      health = response.status < 500
-        ? { status: "ok", detail: `سرویس پاسخ داد (HTTP ${response.status}).` }
-        : { status: "error", detail: `سرویس با HTTP ${response.status} خطا داد.` };
+      if (str(cfg.transport) === "telegram") {
+        health = { status: "unknown", detail: "اتصال بات تلگرامی فقط با «ارسال آزمایشی» در صفحهٔ کارهای رسانه تأیید می‌شود." };
+      } else {
+        const response = await safeHttp({ url: str(cfg.endpoint), method: "HEAD", timeoutMs: 7_000 });
+        health = response.status < 500
+          ? { status: "ok", detail: `سرویس پاسخ داد (HTTP ${response.status}).` }
+          : { status: "error", detail: `سرویس با HTTP ${response.status} خطا داد.` };
+      }
     }
   } catch (error) {
     health = { status: "error", detail: (error instanceof Error ? error.message : "بررسی Bot ناموفق بود.").slice(0, 400) };
@@ -1044,22 +1051,36 @@ export async function runAction(
           encrypted = encryptSecret(token);
         }
       } else {
-        transport = "http_api";
         const input = obj(payload.config);
-        const endpoint = (await assertSafeFeedUrl(text(input.endpoint, 2000))).toString();
-        const authHeader = text(input.authHeader, 40) || "authorization";
-        if (!/^[A-Za-z0-9-]{1,40}$/.test(authHeader)) throw new GraphError("نام هدر احراز هویت معتبر نیست.");
-        cfg = {
-          endpoint,
-          method: oneOf(input.method, ["GET", "POST"] as const, "POST"),
-          authHeader,
-          authScheme: text(input.authScheme, 30),
-          requestField: text(input.requestField, 60) || "url",
-          resultPath: text(input.resultPath, 120) || "url",
-          echoPath: text(input.echoPath, 120),
-          timeoutSeconds: intIn(input.timeoutSeconds, 3, 20, 15)
-        };
-        if (token) encrypted = encryptSecret(token);
+        if (str(input.transport) === "telegram") {
+          const chatRef = text(input.chatRef, 64);
+          if (!validChatId(chatRef)) throw new GraphError("شناسه عددی یا @username بات دانلودر معتبر نیست.");
+          transport = "telegram_bot";
+          encrypted = null;
+          cfg = {
+            transport: "telegram",
+            chatRef,
+            template: text(input.template, 200) || "{url}",
+            waitSeconds: intIn(input.waitSeconds, 20, 900, 180),
+            platforms: text(input.platforms, 200).split(/[\s,،]+/).map((entry) => entry.toLowerCase()).filter(Boolean).slice(0, 10)
+          };
+        } else {
+          transport = "http_api";
+          const endpoint = (await assertSafeFeedUrl(text(input.endpoint, 2000))).toString();
+          const authHeader = text(input.authHeader, 40) || "authorization";
+          if (!/^[A-Za-z0-9-]{1,40}$/.test(authHeader)) throw new GraphError("نام هدر احراز هویت معتبر نیست.");
+          cfg = {
+            endpoint,
+            method: oneOf(input.method, ["GET", "POST"] as const, "POST"),
+            authHeader,
+            authScheme: text(input.authScheme, 30),
+            requestField: text(input.requestField, 60) || "url",
+            resultPath: text(input.resultPath, 120) || "url",
+            echoPath: text(input.echoPath, 120),
+            timeoutSeconds: intIn(input.timeoutSeconds, 3, 20, 15)
+          };
+          if (token) encrypted = encryptSecret(token);
+        }
       }
 
       const id = existing ? str(existing.id) : randomUUID();
@@ -1096,7 +1117,13 @@ export async function runAction(
     case "test_downloader": {
       const url = classifyUrl(text(payload.url, 2000));
       if (!url) throw new GraphError("آدرس معتبر نیست.");
-      const spec = await loadDownloaderSpec(projectId, text(payload.botId, 80));
+      const botId = text(payload.botId, 80);
+      const telegram = (await loadTelegramBots(projectId)).find((bot) => bot.id === botId);
+      if (telegram) {
+        const id = await startProbe(projectId, telegram, url.url);
+        return { run: { ok: false, fileUrl: "", verified: false, reason: `درخواست آزمایشی ثبت شد (${id}). نتیجه را در صفحهٔ «کارهای رسانه» ببین.` } };
+      }
+      const spec = await loadDownloaderSpec(projectId, botId);
       return { run: await runDownloader(spec, url.url) };
     }
 

@@ -23,15 +23,23 @@ import { resolveProjectAccess } from "@/lib/workspaces";
 import { closeReviewMirrors, findMirrorArticleId, refreshReviewMessages } from "@/lib/review-mirrors";
 import type { ArticleRow } from "@/lib/types";
 
+import { executeSpecificRun } from "@/lib/workflow/executor";
+import { handleReply } from "@/lib/tg-downloader";
+
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 type TelegramMessage = {
   message_id: number;
   text?: string;
+  caption?: string;
   chat: { id: number };
-  from?: { id: number };
+  from?: { id: number; is_bot?: boolean; username?: string };
   reply_to_message?: { message_id: number };
+  video?: { file_id: string };
+  animation?: { file_id: string };
+  document?: { file_id: string; mime_type?: string };
+  photo?: Array<{ file_id: string }>;
 };
 
 type TelegramUpdate = {
@@ -170,6 +178,17 @@ async function handleCommand(message: TelegramMessage, admin: Admin, text: strin
 async function handleMessage(message: TelegramMessage) {
   const userId = message.from?.id;
   if (!userId) return;
+  if (message.from?.is_bot) {
+    const reply = await handleReply(message);
+    if (reply.handled && reply.wake) {
+      try {
+        await executeSpecificRun(reply.wake.projectId, reply.wake.runId, 25_000);
+      } catch (error) {
+        console.error("Resume after downloader reply failed:", error instanceof Error ? error.message : error);
+      }
+    }
+    return;
+  }
   const text = message.text?.trim() || "";
 
   if (/^\/myid(@\w+)?$/i.test(text) && message.chat.id === userId) {

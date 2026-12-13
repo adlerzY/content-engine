@@ -51,6 +51,8 @@ function initialValues(kind: NodeKind, initial: { name: string; config: Cfg } | 
     extractVideos: b("extractVideos", true),
     preferDirectUrl: b("preferDirectUrl", true),
     reuseTelegramFiles: b("reuseTelegramFiles", true),
+    scanArticlePage: b("scanArticlePage", true),
+    failOnMissing: b("failOnMissing", false),
     maxDirectMb: s("maxDirectMb", "20"),
     mappings: formatMappings(c.mappings),
     replacements: formatReplacements(c.replacements),
@@ -105,6 +107,8 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
           extractVideos: flag("extractVideos"),
           preferDirectUrl: flag("preferDirectUrl"),
           reuseTelegramFiles: flag("reuseTelegramFiles"),
+          scanArticlePage: flag("scanArticlePage"),
+          failOnMissing: flag("failOnMissing"),
           maxDirectMb: Number(text("maxDirectMb"))
         };
       }
@@ -248,6 +252,8 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
           <label className="ce-check"><input type="checkbox" checked={flag("extractVideos")} onChange={(e) => set("extractVideos", e.target.checked)} />تشخیص ویدیو</label>
           <label className="ce-check"><input type="checkbox" checked={flag("preferDirectUrl")} onChange={(e) => set("preferDirectUrl", e.target.checked)} />ارسال مستقیم URL به تلگرام در صورت امکان</label>
           <label className="ce-check"><input type="checkbox" checked={flag("reuseTelegramFiles")} onChange={(e) => set("reuseTelegramFiles", e.target.checked)} />استفاده‌ی مجدد از فایل‌های قبلاً ارسال‌شده در تلگرام</label>
+          <label className="ce-check"><input type="checkbox" checked={flag("scanArticlePage")} onChange={(e) => set("scanArticlePage", e.target.checked)} />خواندن صفحهٔ مقاله برای پیدا کردن ویدیو و توییت</label>
+          <label className="ce-check"><input type="checkbox" checked={flag("failOnMissing")} onChange={(e) => set("failOnMissing", e.target.checked)} />اگر دریافت ویدیو ناموفق بود کل اجرا شکست بخورد</label>
           <label className="ce-field">
             <span className="ce-label">سقف حجم ارسال مستقیم <small>مگابایت، حداکثر ۲۰</small></span>
             <input className="ce-input" type="number" min={1} max={20} value={text("maxDirectMb")} onChange={(e) => set("maxDirectMb", e.target.value)} />
