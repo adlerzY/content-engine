@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import { TelegramProvider } from "@/lib/use-telegram";
 import "./globals.css";
 import "@/styles/layout.css";
+import "@/styles/newsroom.css";
 
 const vazirmatn = localFont({
   src: "../../public/fonts/Vazirmatn-UI.woff2",
@@ -12,7 +13,7 @@ const vazirmatn = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "مدیریت محتوا",
+  title: "میز خبر",
   description: "محیط مدیریت و انتشار اخبار در پروژه‌های مستقل."
 };
 
@@ -20,7 +21,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#0b0c0f"
+  themeColor: "#101419"
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

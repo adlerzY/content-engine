@@ -1,11 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "@/components/icons";
 import { Badge, Gate, Modal, Shell, Switch, Toast, useConfirm } from "@/components/ui";
-import type { Tone } from "@/components/ui";
 import { BoardSkeleton } from "@/components/loading";
 import { apiFetch, useResource } from "@/lib/client-api";
 import { useTelegram } from "@/lib/use-telegram";
@@ -24,6 +23,7 @@ import {
 import type { OverviewConnection, OverviewSnapshot, OverviewSource } from "@/lib/overview";
 import dynamic from "next/dynamic";
 import { TONE } from "./tone";
+import { DeskHeader, QueueSummary } from "@/components/desk-header";
 import { ConnectionList } from "./connection-list";
 import type { QuickValues } from "./quick-connect";
 import "./overview.css";
@@ -51,7 +51,7 @@ const RUN_LABEL: Record<string, string> = {
   failed: "ناموفق",
   cancelled: "لغو شد"
 };
-const FIELD_LABEL: Record<string, string> = { any: "عنوان/متن", title: "عنوان", excerpt: "متن", body: "متن" };
+const FIELD_LABEL: Record<string, string> = { tags: "برچسب", any: "عنوان/متن", title: "عنوان", excerpt: "متن", body: "متن" };
 const OP_LABEL: Record<string, string> = { contains: "شامل", not_contains: "شامل نباشد", starts_with: "شروع با", regex: "regex" };
 
 const fa = (value: number) => Number(value || 0).toLocaleString("fa-IR");
@@ -67,21 +67,6 @@ function ago(value: string | null | undefined): string {
   const hours = Math.round(diff / 3_600_000);
   if (Math.abs(hours) < 48) return rtf.format(hours, "hour");
   return rtf.format(Math.round(diff / 86_400_000), "day");
-}
-
-function took(start: string | null, end: string | null): string {
-  if (!start || !end) return "";
-  const ms = Date.parse(end) - Date.parse(start);
-  if (!Number.isFinite(ms) || ms < 0) return "";
-  return ms < 1000 ? `${fa(ms)}ms` : `${(ms / 1000).toLocaleString("fa-IR", { maximumFractionDigits: 1 })}ث`;
-}
-
-function runTone(status: string): Tone {
-  if (status === "success") return "ok";
-  if (status === "failed") return "err";
-  if (status === "running" || status === "queued") return "info";
-  if (status === "waiting" || status === "paused") return "warn";
-  return "neutral";
 }
 
 function levelsOf(item: GraphConnection): GraphNode[][] {
@@ -375,7 +360,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
   async function removeConnection(item: GraphConnection) {
     const confirmed = await ask({
       title: `Connection «${item.name}» حذف شود؟`,
-      description: "مراحل و اتصال‌های این Connection حذف می‌شوند. منبع‌ها، مقصدها و Botها دست‌نخورده می‌مانند.",
+      description: "مراحل و اتصال‌های این Connection حذف می‌شوند. منبع‌ها، مقصدها و بات‌ها دست‌نخورده می‌مانند.",
       confirmLabel: "حذف",
       danger: true
     });
@@ -456,13 +441,12 @@ export function OverviewClient({ projectId }: { projectId: string }) {
       return profile ? `${item.name} · ${profile.model_id}` : item.name;
     }
     if (item.kind === "rule") {
-      if (Array.isArray(cfg.conditions) && cfg.conditions.length) return `${item.name} · ${fa(cfg.conditions.length)} شرط`;
+      if (Array.isArray(cfg.conditions) && cfg.conditions.length) return `${item.name} · ${cfg.combinator === "or" ? "حداقل یکی از" : "تمام"} ${fa(cfg.conditions.length)} شرط`;
       const field = FIELD_LABEL[String(cfg.field || "any")] || "عنوان/متن";
       const operator = OP_LABEL[String(cfg.operator || "contains")] || String(cfg.operator || "");
       return `${field} ${operator} «${String(cfg.value || "")}»`;
     }
     if (item.kind === "jev") return `${item.name} ≥ ${fa(Number(cfg.threshold ?? 60))}`;
-    if (item.kind === "destination") return item.config.mode === "review" ? `${item.name} · بازبینی` : item.name;
     return item.name;
   }
 
@@ -470,125 +454,123 @@ export function OverviewClient({ projectId }: { projectId: string }) {
     const ops = opsById.get(item.id) ?? null;
     const published = ops?.published ?? null;
     const run = ops?.lastRun ?? null;
+    const retryable = run?.mode === "live" && (run.status === "failed" || run.status === "cancelled");
     const levels = levelsOf(item);
     const owned = item.nodes
       .filter((entry) => entry.kind === "source")
       .map((entry) => sourcesById.get(compById.get(entry.component_id)?.ref_id || ""))
       .filter((entry): entry is OverviewSource => Boolean(entry));
-    const fetched = owned.map((entry) => entry.lastFetchedAt).filter((entry): entry is string => Boolean(entry)).sort().pop() || null;
-    const next = owned.filter((entry) => entry.enabled).map((entry) => entry.nextFetchAt).filter((entry): entry is string => Boolean(entry)).sort()[0] || null;
-    const state = !item.enabled ? "off" : !published ? "draft" : item.status === "error" || run?.status === "failed" ? "err" : "ok";
-    const retryable = Boolean(run && run.mode === "live" && (run.status === "failed" || run.status === "cancelled"));
-
+    const steps = levels.flat();
+    const stepNumber = new Map(steps.map((step, index) => [step.id, fa(index + 1)]));
+    // Index incoming branches once, even on large multi-source routes.
+    const inputs = new Map<string, GraphConnection["edges"]>();
+    for (const edge of item.edges) {
+      const bucket = inputs.get(edge.to_node) ?? [];
+      bucket.push(edge);
+      inputs.set(edge.to_node, bucket);
+    }
+    const links = data?.links.filter((link) => link.from_connection_id === item.id) ?? [];
+    const versionPending = !published || ops?.dirty;
+    const problem = steps.find((step) => ["error", "incomplete"].includes(step.health.status));
+    const branchName = (id: string) => data?.connections.find((other) => other.id === id)?.name || "کانکشن دیگر";
+    const runDetails = () => setPanel({ connectionId: item.id, tab: "runs", runId: run?.id || "" });
+    const versions = () => setPanel({ connectionId: item.id, tab: "publish" });
     return (
-      <article className="cv-row" data-state={state} key={item.id}>
-        <div className="cv-l1">
-          <div className="cv-name">
-            <i className="ov-dot" data-status={item.status} title={STATUS_LABEL[item.status]} />
-            <span>{STATUS_LABEL[item.status]}</span>
-            {live?.detailed && (published ? (
-              <Badge tone={ops?.dirty ? "warn" : "ok"} dot>{`v${fa(published.version)}${ops?.dirty ? " · تغییر منتشرنشده" : ""}`}</Badge>
-            ) : (
-              <Badge tone="warn" dot>پیش‌نویس · اجرا نمی‌شود</Badge>
-            ))}
-            {ops && ops.sharedWith.length > 0 && <Badge tone="info" dot>منبع مشترک</Badge>}
+      <article className="nd-inspect">
+        <div className="nd-inspect-head">
+          <div>
+            <h3>{versionPending ? "مراحل پیش‌نویس" : "مراحل کانکشن"}</h3>
+            {live?.detailed && <p>{!published ? "تا انتشار نسخهٔ اول، خبری از این مسیر عبور نمی‌کند." :
+              ops?.dirty ? `تغییرات هنوز منتشر نشده‌اند. نسخهٔ ${fa(published.version)} برای اجرای زنده ثبت شده است.` :
+              `نسخهٔ ${fa(published.version)}${item.enabled ? "" : " · کانکشن خاموش است"}`}</p>}
           </div>
-          <div className="cv-ctrl">
-            <div className="ce-seg" role="tablist" aria-label="حالت تحویل">
-              <button type="button" role="tab" aria-selected={item.delivery_mode === "manual"} disabled={!canEdit || busy} onClick={() => void setMode(item, "manual")}>دستی</button>
-              <button type="button" role="tab" aria-selected={item.delivery_mode === "auto"} disabled={!canEdit || busy} onClick={() => void setMode(item, "auto")}>خودکار</button>
-            </div>
-            <Switch
-              checked={item.enabled}
-              disabled={!canEdit || busy}
-              onChange={(value) => void setEnabled(item, value)}
-              ariaLabel={`روشن یا خاموش بودن ${item.name}`}
-              label={item.enabled ? "روشن" : "خاموش"}
-            />
-          </div>
-          <div className="cv-actions">
-            <button type="button" className="ce-btn ce-btn-sm" disabled={!canEdit || busy} onClick={() => void runCheck(item)}>
-              <Icon name="refresh" size={13} />
-              بررسی اتصال
-            </button>
-            <button type="button" className="ce-btn ce-btn-sm" disabled={!canEdit || Boolean(pending)} onClick={() => setTestFor(item.id)}>
-              <Icon name="spark" size={13} />
-              تست
-            </button>
-            {run && (
-              <button type="button" className="ce-btn ce-btn-sm" onClick={() => setPanel({ connectionId: item.id, tab: "runs", runId: run.id })}>نتیجه</button>
-            )}
-            {retryable && run && (
-              <button type="button" className="ce-btn ce-btn-sm" disabled={!canEdit || pending === `${item.id}:retry`} onClick={() => void retryRun(item.id, run.id)}>
-                {pending === `${item.id}:retry` ? <span className="ce-spin" /> : <Icon name="refresh" size={13} />}
-                اجرای مجدد
+          <button type="button" className="ce-btn ce-btn-sm" onClick={() => openDetails(item.id)}>
+            {canEdit ? steps.length ? "ویرایش مسیر" : "افزودن مرحله" : "نمایش نمودار"}
+          </button>
+        </div>
+        {!!ops?.sharedWith.length && <p>منبع مشترک با {ops.sharedWith.join("، ")}</p>}
+        {problem && <button className="nd-problem" onClick={() => openDetails(item.id, problem.id)}>
+          بررسی مرحلهٔ {stepNumber.get(problem.id)} · {problem.health.detail || STATUS_LABEL[problem.health.status]}
+        </button>}
+        {item.issues.slice(0, 2).map((issue) => <p className="nd-problem" key={issue}>{issue}</p>)}
+        {steps.length === 0 && <p>برای شروع، یک منبع یا ورودی از کانکشن دیگر انتخاب کن.</p>}
+        <ol className="nd-steps">
+          {steps.map((step, index) => {
+            const incoming = inputs.get(step.id) ?? [];
+            const nextLinks = links.filter((link) => link.from_node_id === step.id);
+            const stat = live?.nodeStats[step.id];
+            const origin = incoming.map((edge) => {
+              const number = stepNumber.get(edge.from_node) || "؟";
+              return edge.branch === "pass" ? "اگر شرط " + number + " برقرار بود" :
+                edge.branch === "fail" ? "اگر شرط " + number + " برقرار نبود" : "از مرحلهٔ " + number;
+            });
+            const routes = step.kind === "media" && Array.isArray(step.config.routes) ? step.config.routes : [];
+            const manual = step.config.mode === "review" || !live?.automaticAllowed || item.delivery_mode === "manual";
+            return <li key={step.id}>
+              <button type="button" onClick={() => openDetails(item.id, step.id)}>
+                <span className="nd-number">{fa(index + 1)}</span>
+                <span className="nd-step-text">
+                  <strong>{step.kind === "rule" ? "شرط" : KIND_META[step.kind].label}</strong>
+                  <span><bdi>{nodeText(step)}</bdi></span>
+                  {step.kind === "destination" && <small>{manual ? "نیازمند تأیید" : "ارسال خودکار در صورت مجاز بودن مسیر ورودی"}</small>}
+                  {routes.map((route, i) => <small key={i}><bdi>{String(route?.pattern || "سایر موارد")}</bdi> · {route?.mode === "direct" ? "دریافت مستقیم" : "ارسال به بات دانلود"}</small>)}
+                  {step.health.status !== "ok" && step.health.status !== "unknown" && <small className="nd-problem">{step.health.detail || STATUS_LABEL[step.health.status]}</small>}
+                </span>
+                <span className="nd-branch">{origin.join("، ")}</span>
+                <Icon name="forward" size={14}/>
               </button>
-            )}
-            <button type="button" className="ce-btn ce-btn-sm" onClick={() => setPanel({ connectionId: item.id, tab: "publish" })}>انتشار و نسخه‌ها</button>
-            <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => openDetails(item.id)}>
-              <Icon name="edit" size={13} />
-              جزئیات
-            </button>
+              {nextLinks.map((link) => <button key={link.id} type="button" className="nd-linked" onClick={() => openDetails(link.to_connection_id)}>
+                ادامه در کانکشن «{branchName(link.to_connection_id)}» ←
+              </button>)}
+              {stat && (stat.failed > 0 || stat.running > 0 || stat.skipped > 0) && <small className="nd-step-stat">
+                در ۲۴ ساعت اخیر · {[
+                  stat.failed && fa(stat.failed) + " ناموفق", stat.running && fa(stat.running) + " در جریان",
+                  stat.skipped && fa(stat.skipped) + " ردشده در مسیر"
+                ].filter(Boolean).join("، ")}
+              </small>}
+            </li>;
+          })}
+        </ol>
+        {ops && ops.unassigned > 0 && <div className="nd-line">
+          <span>{fa(ops.unassigned)} خبر از منابع این مسیر هنوز پردازش نشده‌اند.</span>
+          {canEdit && item.enabled && published && live?.project.status === "active" &&
+            <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void releaseUnassigned(item)}>آزادسازی برای پردازش</button>}
+        </div>}
+        {run && <div className="nd-line">
+          <span>آخرین اجرای {run.mode === "live" ? "زنده" : "آزمایشی"} · {RUN_LABEL[run.status] || run.status} · {ago(run.createdAt)}</span>
+          {run.title && <bdi>{run.title}</bdi>}
+          <button type="button" className="nd-link" onClick={runDetails}>جزئیات اجرا</button>
+          {retryable && canEdit && <button type="button" className="ce-btn ce-btn-sm" disabled={Boolean(pending) || busy} onClick={() => void retryRun(item.id, run.id)}>اجرای مجدد</button>}
+        </div>}
+        {run?.error && <p className="nd-problem">{run.error}</p>}
+        <details className="nd-operations">
+          <summary>وضعیت دریافت و اجراهای ۲۴ ساعت اخیر</summary>
+          {owned.map((source) => <p key={source.id}><bdi>{source.name}</bdi> · {!source.enabled ? "خاموش" : <>
+            آخرین دریافت {ago(source.lastFetchedAt)} · {source.kind === "telegram" ? "وب‌هوک تلگرام" :
+            source.nextFetchAt ? "دریافت بعدی " + ago(source.nextFetchAt) : "زمان بعدی مشخص نیست"}
+          </>} {source.error && <span className="nd-problem">{source.error}</span>}</p>)}
+          {ops && <p>{fa(ops.counts.ok24)} موفق · {fa(ops.counts.failed24)} ناموفق یا لغوشده · {fa(ops.counts.active)} در جریان</p>}
+          <button className="nd-link" onClick={runDetails}>تاریخچهٔ اجراها</button>
+        </details>
+        <div className="nd-line nd-line-actions">
+          <button type="button" className="ce-btn ce-btn-sm" onClick={versions}>{versionPending && canEdit ? "بررسی و انتشار نسخه" : "نسخه‌ها"}</button>
+          {canEdit && <button type="button" className="ce-btn ce-btn-sm" disabled={Boolean(pending)} onClick={() => setTestFor(item.id)}>آزمایش مسیر</button>}
+          {canEdit && <button type="button" className="nd-link" disabled={busy} onClick={() => void runCheck(item)}>بررسی اتصال</button>}
+        </div>
+        {canEdit && <details className="nd-operations">
+          <summary>تنظیمات اجرا و تحویل</summary>
+          <div className="cv-ctrl">
+            <Switch checked={item.enabled} disabled={busy} onChange={(value) => void setEnabled(item, value)}
+              ariaLabel={`روشن یا خاموش بودن ${item.name}`} label={item.enabled ? "روشن" : "خاموش"} />
+            <div className="ce-seg" role="group" aria-label="حالت تحویل">
+              <button type="button" aria-pressed={item.delivery_mode === "manual"} disabled={busy} onClick={() => void setMode(item, "manual")}>تأیید دستی</button>
+              <button type="button" aria-pressed={item.delivery_mode === "auto"} disabled={busy} onClick={() => void setMode(item, "auto")}>خودکار</button>
+            </div>
           </div>
-        </div>
-
+        </details>}
         {item.delivery_mode === "auto" && live && !live.automaticAllowed && (
-          <Link className="cv-issue" data-level="warn" href={`${projectBase}/control`}><i />اجازهٔ انتشار خودکار پروژه را در تنظیمات بررسی کن.</Link>
+          <Link className="nd-link" href={`${projectBase}/control`}>ارسال خودکار پروژه متوقف است. بررسی تنظیمات ←</Link>
         )}
-        <div className="cv-flow">
-          {levels.length === 0 && <span className="cv-chip" data-warn="true"><span>هیچ مرحله‌ای ندارد</span></span>}
-          {levels.map((level, index) => (
-            <Fragment key={index}>
-              {index > 0 && <i className="cv-arrow"><Icon name="forward" size={12} /></i>}
-              <span className="cv-level">
-                {level.map((entry) => (
-                  <button
-                    type="button"
-                    key={entry.id}
-                    className="cv-chip"
-                    data-health={entry.health.status}
-                    data-kind={entry.kind}
-                    title={`${KIND_META[entry.kind].label}${entry.health.detail ? ` — ${entry.health.detail}` : ""}`}
-                    onClick={() => openDetails(item.id, entry.id)}
-                  >
-                    <i className="ov-dot" data-status={entry.health.status} />
-                    <Icon name={KIND_META[entry.kind].icon} size={12} />
-                    <span>{nodeText(entry)}</span>
-                  </button>
-                ))}
-              </span>
-            </Fragment>
-          ))}
-          {item.issues.slice(0, 2).map((issue) => <span className="cv-chip" data-warn="true" key={issue}><Icon name="alert" size={12} /><span>{issue}</span></span>)}
-        </div>
-
-        <div className="cv-run">
-          {run ? (
-            <>
-              <Badge tone={runTone(run.status)} dot>{RUN_LABEL[run.status] || run.status}</Badge>
-              <span className="cv-tag">{run.mode === "live" ? "زنده" : "آزمایشی"}</span>
-              <time title={run.createdAt || undefined}>{ago(run.createdAt)}</time>
-              {took(run.startedAt, run.finishedAt) && <span className="cv-took">{took(run.startedAt, run.finishedAt)}</span>}
-              {run.title && <span className="cv-title" dir="auto">{run.title}</span>}
-              {run.error && <span className="cv-err" title={run.error}>{run.error}</span>}
-            </>
-          ) : (
-            <span>هنوز اجرایی ثبت نشده است</span>
-          )}
-          {owned.length > 0 && <span>دریافت: {ago(fetched)} · {owned.every((source) => source.kind === "telegram") ? "دریافت با وب‌هوک" : <>بعدی: {item.enabled && published ? ago(next) : "—"}</>}</span>}
-          {ops && ops.unassigned > 0 && (
-            <button type="button" className="ce-btn ce-btn-sm" disabled={!canEdit || busy || !item.enabled || !published} onClick={() => void releaseUnassigned(item)}>
-              آزادسازی {fa(ops.unassigned)} خبر بدون پردازش
-            </button>
-          )}
-          {ops && (
-            <span className="cv-counts" title="اجراهای زندهٔ ۲۴ ساعت اخیر">
-              <b data-tone="ok">✓ {fa(ops.counts.ok24)}</b>
-              <b data-tone="err">✕ {fa(ops.counts.failed24)}</b>
-              {ops.counts.active > 0 && <b data-tone="info">● {fa(ops.counts.active)}</b>}
-            </span>
-          )}
-        </div>
       </article>
     );
   }
@@ -600,7 +582,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
   const banner = !connection || !ops
     ? null
     : !published
-      ? { tone: "warn", title: "منتشر نشده است؛ هنوز روی هیچ خبری اجرا نمی‌شود", text: "تا وقتی منتشر نشود، خبرهای منبع این Connection «بدون Connection» می‌مانند.", action: "اعتبارسنجی و انتشار" }
+      ? { tone: "warn", title: "منتشر نشده است؛ هنوز روی هیچ خبری اجرا نمی‌شود", text: "تا وقتی منتشر نشود، خبرهای منبع این Connection «بدون مسیر» می‌مانند.", action: "اعتبارسنجی و انتشار" }
       : !connection.enabled
         ? { tone: "warn", title: "Connection خاموش است", text: "نسخهٔ منتشرشده وجود دارد ولی تا روشن نشود اجرا نمی‌شود.", action: "مشاهده" }
         : ops.dirty
@@ -612,7 +594,6 @@ export function OverviewClient({ projectId }: { projectId: string }) {
   const broken = data ? data.connections.reduce((sum, entry) => sum + entry.nodes.filter((node) => node.health.status === "error").length, 0) : 0;
   const manager = can("system.manage");
   const tickStale = !live?.project.lastTickAt || Date.now() - Date.parse(live.project.lastTickAt) > 20 * 60_000;
-  const projectTone = live?.project.status === "active" ? "ok" : live?.project.status === "paused" ? "warn" : "info";
   const projectLabel = live?.project.status === "active" ? "فعال" : live?.project.status === "paused" ? "متوقف" : "در حال راه‌اندازی";
   const warnings = live?.issues.filter((issue) => issue.level !== "info").length ?? 0;
   const testTarget = testFor ? opsById.get(testFor) ?? null : null;
@@ -622,41 +603,35 @@ export function OverviewClient({ projectId }: { projectId: string }) {
       <div className="ov" data-view={view}>
         {view === "overview" && (
           <div className="cv">
-            <div className="cv-top">
-              <div className="cv-chips">
-                {live && (
-                  <>
-                    <span className="cv-pill" data-tone={projectTone}><i />پروژه <b>{projectLabel}</b></span>
-                    <Link className="cv-pill" data-tone={live.totals.review ? "warn" : "neutral"} href={`${projectBase}/queue`}><i />بازبینی <b>{fa(live.totals.review)}</b></Link>
-                    <span className="cv-pill" data-tone="info"><i />در پردازش <b>{fa(live.totals.processing)}</b></span>
-                    <span className="cv-pill" data-tone={live.totals.attention ? "err" : "neutral"}><i />خطا <b>{fa(live.totals.attention)}</b></span>
-                    <span className="cv-pill" data-tone="info"><i />صف انتشار <b>{fa(live.totals.scheduled)}</b></span>
-                  </>
-                )}
-              </div>
-              <div className="cv-tools">
+            {live && <>
+              <DeskHeader title={live.project.name}
+                actions={<>
+                <Link className="ce-btn ce-btn-primary ce-btn-sm" prefetch={false} href={projectBase + "/queue"}><Icon name="inbox" size={16}/>میز خبر</Link>
                 <button type="button" className={`ce-icon-btn${overview.validating ? " is-spinning" : ""}`} onClick={refreshAll} aria-label="تازه‌سازی">
                   <Icon name="refresh" size={16} />
                 </button>
-                {live && manager && live.project.status === "active" && (
-                  <button type="button" className="ce-btn ce-btn-sm ce-btn-danger" disabled={busy} onClick={() => void emergencyStop()}>
+                <button type="button" className="ce-btn ce-btn-sm" aria-expanded={manage} onClick={() => setManage((value) => !value)}>
+                    <Icon name="sliders" size={14} />مدیریت{warnings > 0 && ` (${fa(warnings)})`}
+                  </button>
+                {manager && live.project.status === "active" && (
+                  <button type="button" className="ce-btn ce-btn-sm nd-stop" disabled={busy} onClick={() => void emergencyStop()}>
                     <Icon name="power" size={14} />
                     توقف فوری
                   </button>
                 )}
-                {live && manager && live.project.status === "paused" && (
+                {manager && live.project.status === "paused" && (
                   <button type="button" className="ce-btn ce-btn-sm ce-btn-primary" disabled={busy} onClick={() => void resumeAll()}>
                     <Icon name="forward" size={14} />
                     ادامه کار
                   </button>
                 )}
-                {live && (
-                  <button type="button" className="ce-btn ce-btn-sm" aria-expanded={manage} onClick={() => setManage((value) => !value)}>
-                    <Icon name="sliders" size={14} />مدیریت و وضعیت{warnings > 0 && <Badge tone="warn">{fa(warnings)}</Badge>}
-                  </button>
-                )}
-              </div>
-            </div>
+                </>}>
+                <span className="nd-project-state" data-active={live.project.status === "active"}><i/>{projectLabel}</span><span>{fa(live.sources.length)} منبع</span>
+                <span>آخرین چرخه {ago(live.project.lastTickAt)}</span>
+              </DeskHeader>
+              <QueueSummary base={projectBase} totals={live.totals}/>
+              {live.project.status !== "active" && !manage && <button className="nd-problem" type="button" onClick={() => setManage(true)}>پروژه فعال نیست. بررسی وضعیت پروژه ←</button>}
+            </>}
 
             {needGraph && graph.error && (
               <div className="cv-issue" data-level="error" role="alert">
@@ -710,6 +685,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
               <>
                 <ConnectionList
                   connections={live.connections}
+                  projectActive={live.project.status === "active"}
                   automaticAllowed={live.automaticAllowed}
                   expanded={expanded}
                   onExpand={setExpanded}
@@ -725,7 +701,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
 
                 {manage && data && orphans.length > 0 && (
                   <section className="cv-section">
-                    <h2>منابع بدون Connection فعال ({fa(orphans.length)})</h2>
+                    <h2>منابع بدون کانکشن فعال ({fa(orphans.length)})</h2>
                     <div className="cv-list">
                       {orphans.map((source) => (
                         <div className="cv-orphan" key={source.id}>
@@ -735,7 +711,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
                           {canEdit && (
                             <button type="button" className="ce-btn ce-btn-sm" disabled={busy} onClick={() => void createFromSource(source)}>
                               <Icon name="plus" size={13} />
-                              ساخت Connection
+                              ساخت کانکشن
                             </button>
                           )}
                         </div>
@@ -753,7 +729,7 @@ export function OverviewClient({ projectId }: { projectId: string }) {
             <div className="ov-bar">
               <button type="button" className="ce-btn ce-btn-sm" onClick={() => { setView("overview"); setNodeId(""); }}>
                 <Icon name="chevron" size={14} />
-                همهٔ Connectionها
+                همهٔ کانکشن‌ها
               </button>
               <div className="ov-tools" style={{ marginInlineStart: "auto" }}>
                 <button type="button" className={`ce-icon-btn${overview.validating ? " is-spinning" : ""}`} onClick={refreshAll} aria-label="تازه‌سازی">

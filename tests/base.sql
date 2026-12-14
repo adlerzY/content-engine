@@ -35,6 +35,7 @@ create table articles(id text primary key, project_id text, source_key text, gui
   origin_source_id text, origin_source_name text, source_title text, source_excerpt text,
   link text, published_at timestamptz, image_url text, draft_title text,
   draft_body text, ai_mode text, status text, updated_at timestamptz,
+  published_at_actual timestamptz, review_chat_id text, review_message_id bigint,
   created_at timestamptz default now(), attempt_count int default 0, error_message text);
 
 create table article_deliveries(article_id text references articles(id), project_id text,

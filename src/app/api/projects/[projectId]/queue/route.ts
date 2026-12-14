@@ -30,6 +30,16 @@ async function getArticle(projectId: string, id: string): Promise<Article | null
   const rows = await db()`
     SELECT id, link, origin_source_name AS source_name, workflow_parent_id, workflow_tags,
            (SELECT d.name FROM destinations d WHERE d.project_id = articles.project_id AND d.id = articles.workflow_destination_id) AS destination_name, origin_source_id, source_title, source_excerpt,
+           (SELECT status FROM workspace_projects p WHERE p.id = articles.project_id) AS project_status,
+           COALESCE((
+             SELECT json_agg(json_build_object('name', d.name, 'enabled', d.enabled) ORDER BY d.name)
+             FROM article_workflow_targets t
+             LEFT JOIN destinations d ON d.id = t.destination_id AND d.project_id = t.project_id
+             WHERE t.article_id = articles.id AND t.project_id = articles.project_id
+           ), '[]'::json) AS targets,
+           ARRAY(SELECT part->>'kind' FROM jsonb_array_elements(
+             CASE WHEN jsonb_typeof(articles.workflow_media) = 'array' THEN articles.workflow_media ELSE '[]'::jsonb END
+           ) part WHERE part->>'kind' IN ('video','image','audio','document')) AS media_kinds,
            published_at, status, draft_title, draft_body, ai_mode, error_message,
            created_at, updated_at, published_at_actual, review_chat_id, review_message_id
     FROM articles WHERE id = ${id} AND project_id = ${projectId} LIMIT 1

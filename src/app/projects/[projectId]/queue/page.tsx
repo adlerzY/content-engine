@@ -1,6 +1,7 @@
 import { DeskClient } from "@/app/desk/desk-client";
 
-export default async function ProjectQueuePage({ params }: { params: Promise<{ projectId: string }> }) {
+export default async function ProjectQueuePage({ params, searchParams }: { params: Promise<{ projectId: string }>; searchParams: Promise<{ view?: string }> }) {
   const { projectId } = await params;
-  return <DeskClient projectId={projectId} />;
+  const { view } = await searchParams;
+  return <DeskClient key={view || "default"} projectId={projectId} initialView={view} />;
 }

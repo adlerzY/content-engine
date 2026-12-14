@@ -148,3 +148,45 @@
   .dk-tool-btn { width: 40px; }
   .dk-chip { font-size: 12.5px; }
 }
+
+/* Editorial workspace */
+.nd-queue-title, .nd-queue-tags, .nd-queue-title button { display:flex; align-items:center; gap:9px; flex-wrap:wrap; color:var(--fg-3); font-size:13px; }
+.nd-queue-title h1 { font-size:18px; color:var(--fg); }
+.nd-queue-title button { margin-inline-start:auto; color:var(--brand); }
+.dk .dk-head { padding-top:18px; gap:14px; grid-template-columns:minmax(0,1fr); }
+.dk .dk-filters { padding-bottom:0; gap:0; }
+.dk .dk-chip { border-radius:0; border:0; border-bottom:2px solid transparent; height:55px; gap:3px; }
+.dk .dk-chip[aria-selected=true] { border-color:var(--brand); color:var(--brand); background:transparent; }
+.dk .dk-group { background:var(--surface); padding-block:6px; font-size:12px; }
+.dk .dk-row[aria-current=true] { background:var(--brand-soft); }
+.dk .dk-row[aria-current=true]::before { width:2px; }
+.dk .dk-row-meta { flex-wrap:wrap; gap:4px 8px; font-size:12.5px; }
+.dk .dk-row-meta b { font-weight:500; color:var(--fg-2); }
+.dk .dk-row-title { font-size:15px; line-height:1.75; }
+.dk-row[data-tone=warn] .dk-state { color:var(--fg-3); }
+.dk .dk-dhead { background:color-mix(in srgb,var(--surface),var(--bg) 40%); }
+.dk .dk-article .dk-body { line-height:2.13; }
+.dk-article .nd-recipient { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:14px; color:var(--fg-2); padding-block:12px; }
+.nd-recipient strong { color:var(--fg); }
+.nd-recipient svg { color:var(--brand); }
+.nd-queue-tags { margin-top:22px; gap:6px; }
+.nd-queue-tags span { border:var(--nd-border); border-radius:6px; padding:2px 8px; color:var(--fg-3); font-size:12px; }
+.nd-siblings { font-size:13.5px; margin-block:3px 16px; }
+.nd-siblings summary { cursor:pointer; color:var(--fg-3); }
+.nd-siblings summary:hover { color:var(--fg); }
+.nd-siblings button { display:flex; justify-content:space-between; gap:12px; color:var(--fg); padding:9px 0; width:100%; border-bottom:var(--nd-border); }
+.nd-siblings button span { color:var(--fg-3); }
+.nd-siblings button:hover { color:var(--brand); }
+.dk .dk-article .nd-problem { margin-block:14px; }
+.dk .dk-article .dk-kicker { padding-bottom:12px; border-bottom:var(--nd-border); }
+.dk .dk-article .dk-title { text-wrap:pretty; margin-top:20px; }
+.dk .dk-search, .dk .dk-select { border-radius:9px; }
+@media(min-width:860px) {
+  .dk .dk-article { padding:clamp(26px,3vw,48px) clamp(24px,3.8vw,60px) 48px; max-width:790px; }
+  .dk .dk-bar { padding-block:16px; }
+}
+@media(max-width:520px) {
+  .dk .dk-head { gap:10px; padding-top:12px; }
+  .dk .dk-search input { font-size:16px; }
+  .dk .dk-chip { height:50px; }
+}

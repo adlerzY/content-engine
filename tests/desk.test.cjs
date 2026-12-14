@@ -19,6 +19,7 @@ const { authorizeProject } = require("@/lib/workspaces");
 const { tickWorkflows } = require("@/lib/workflow/executor");
 const { destinationDraft } = require("@/lib/workflow/outputs");
 const authRoute = require("@/app/api/auth/[action]/route");
+const queueRoute = require("@/app/api/projects/[projectId]/queue/route");
 const webhook = require("@/app/api/telegram/webhook/route");
 
 before(async () => {
@@ -51,12 +52,16 @@ test("OIDC binds the issuer, audience, signature and nonce to the Telegram profi
   await assert.rejects(login.verifiedTelegramId(await sign(keys, "n", "https://elsewhere.test"), "321", "n", resolve));
 });
 
-test("Mini App still requires valid signed initData", async () => {
+function signedMiniAppData() {
   const time = String(Math.floor(Date.now() / 1000));
   const user = JSON.stringify({ id: 42 });
   const key = createHmac("sha256", "WebAppData").update("test").digest();
   const hash = createHmac("sha256", key).update("auth_date=" + time + "\nuser=" + user).digest("hex");
-  const data = new URLSearchParams({ auth_date: time, user, hash });
+  return new URLSearchParams({ auth_date: time, user, hash });
+}
+
+test("Mini App still requires valid signed initData", async () => {
+  const data = signedMiniAppData();
   const read = () => auth.requestUserId(request("GET", { "x-telegram-init-data": data.toString() }));
   assert.equal(await read(), 42);
   data.set("user", JSON.stringify({ id: 999 }));
@@ -188,6 +193,14 @@ test("channel webhook through queue to two independent drafts, early and late ed
   assert.ok(drafts.every((d) => d.status === "pending_review" && d.workflow_parent_id === article.id));
   assert.equal(drafts[0].workflow_media[0].fileId, "large");
   assert.deepEqual(drafts[0].workflow_tags, ["source.telegram", "media.image"]);
+  const detail = await queueRoute.GET(request("GET", { "x-telegram-init-data": signedMiniAppData().toString() },
+    "/api/projects/p/queue?id=" + drafts[0].id), { params: Promise.resolve({ projectId: "p" }) });
+  assert.equal(detail.status, 200);
+  const output = (await detail.json()).article;
+  assert.equal(output.project_status, "active");
+  assert.deepEqual(output.targets, [{ name: "Secondary", enabled: true }]);
+  assert.deepEqual(output.media_kinds, ["image"]);
+  assert.equal(output.workflow_media, undefined);
   assert.throws(() => destinationDraft({ refId: "d", config: { publisherBotId: "someone-else" } },
     { title: "WoW", body: "edited", media: drafts[0].workflow_media }), /بات/);
   assert.equal((await sql.query("SELECT * FROM article_deliveries")).length, 0);

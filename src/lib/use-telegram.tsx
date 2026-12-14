@@ -38,7 +38,7 @@ declare global {
 
 export type TelegramStatus = "connecting" | "ready" | "outside";
 
-const BACKGROUND = "#0b0c0f";
+const BACKGROUND = "#101419";
 const CONNECT_TIMEOUT_MS = 10_000;
 export const LOGOUT_SIGNAL = "ce:web:logout";
 

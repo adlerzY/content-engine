@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Icon } from "@/components/icons";
-import { ConnectionList } from "@/components/overview/connection-list";
-import type { OverviewConnection } from "@/lib/overview";
+import { DeskMark } from "@/components/identity";
+import { DeskHeader } from "@/components/desk-header";
 import { tagsOf } from "@/lib/workflow/tags";
 import { normalizeChannelGroup } from "@/lib/telegram-item";
 import "./demo.css";
@@ -35,9 +36,9 @@ const examples: Example[] = [
   { id: "ad", name: "محتوای تبلیغاتی", title: "تخفیف ویژهٔ بستهٔ تبلیغاتی آخر هفته", tags: ["promotion"], main: "" }
 ];
 
-type State = "waiting" | "review" | "approved" | "rejected";
+type State = "skipped" | "waiting" | "review" | "approved" | "rejected";
 type Output = { id: string; name: string; state: State; body: string };
-const labels = { waiting: "منتظر ویدیو", review: "در انتظار تأیید", approved: "تأیید شد", rejected: "رد شد" };
+const labels = { skipped: "صرف‌نظر شد", waiting: "منتظر ویدیو", review: "در انتظار تأیید", approved: "تأیید شد · در صف نمونه", rejected: "رد شد" };
 
 function initialOutputs(example: Example): Output[] {
   const tags = tagsOf(example.tags);
@@ -53,7 +54,7 @@ function Draft({ item, onChange }: { item: Output; onChange: (changes: Partial<O
   return (
     <article className="demo-draft">
       <div className="demo-line">
-        <h3><Icon name={item.id === "main" ? "news" : "image"} size={18} />{item.name}</h3>
+        <h3><Icon name={item.id === "main" ? "news" : "image"} size={17}/>{item.name}</h3>
         <span className="demo-state" data-step={item.state} aria-live="polite">{labels[item.state]}</span>
       </div>
       {editing ? (
@@ -65,12 +66,15 @@ function Draft({ item, onChange }: { item: Output; onChange: (changes: Partial<O
           <button className="ce-btn ce-btn-sm ce-btn-primary" disabled={!value.trim()} onClick={() => { onChange({ body: value.trim() }); setEditing(false); }}>ذخیره متن</button>
           <button className="ce-btn ce-btn-sm" onClick={() => setEditing(false)}>انصراف</button>
         </> : item.state === "review" ? <>
-          <button className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => onChange({ state: "approved" })}><Icon name="check" size={15} />تأیید</button>
+          <button className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => onChange({ state: "approved" })}><Icon name="check" size={16}/>تأیید</button>
           <button className="ce-btn ce-btn-sm" onClick={() => { setValue(item.body); setEditing(true); }}>ویرایش</button>
-          <button className="ce-btn ce-btn-sm ce-btn-danger" onClick={() => onChange({ state: "rejected" })}>رد</button>
-        </> : item.state === "waiting" ? (
-          <button className="ce-btn ce-btn-sm" onClick={() => onChange({ state: "review" })}><Icon name="down" size={15} />شبیه‌سازی دریافت ویدیو</button>
-        ) : <button className="ce-btn ce-btn-sm" onClick={() => onChange({ state: "review" })}><Icon name="undo" size={14} />بازگشت به بررسی</button>}
+          <button className="ce-btn ce-btn-sm ce-btn-ghost" onClick={() => onChange({ state: "rejected" })}>رد</button>
+        </> : item.state === "waiting" ? <>
+          <button className="ce-btn ce-btn-sm" onClick={() => onChange({ state: "review" })}>شبیه‌سازی دریافت ویدیو</button>
+          <button className="ce-btn ce-btn-sm ce-btn-ghost" onClick={() => onChange({ state: "skipped" })}>صرف‌نظر از ویدیو</button>
+        </> : <button className="ce-btn ce-btn-sm ce-btn-ghost" onClick={() => onChange({ state: item.state === "skipped" ? "waiting" : "review" })}>
+          {item.state === "skipped" ? "درخواست دوبارهٔ ویدیو" : "بازگشت به بررسی"}
+        </button>}
       </div>
     </article>
   );
@@ -79,73 +83,69 @@ function Draft({ item, onChange }: { item: Output; onChange: (changes: Partial<O
 export function DemoDesk() {
   const [example, setExample] = useState(examples[0]);
   const [outputs, setOutputs] = useState(() => initialOutputs(examples[0]));
-  const [expanded, setExpanded] = useState("warcraft");
   const [round, setRound] = useState(0);
   const reset = (next: Example) => {
     setExample(next);
     setOutputs(initialOutputs(next));
-    setExpanded("warcraft");
     setRound((v) => v + 1);
   };
   const channel = example.id === "album";
   const collecting = channel && !outputs.length;
   const waiting = collecting || outputs.some((o) => o.state === "waiting");
-  const connection: OverviewConnection = {
-    id: "warcraft", name: "اخبار وارکرفت", description: "", enabled: true, sourceIds: [channel ? "telegram" : "wowhead"],
-    published: { id: "sample", version: 1, note: "", publishedAt: null },
-    deliveryMode: "manual", dirty: false, lastRun: null, sharedWith: [], destinations: ["کانال اصلی", "کانال ویدیو"],
-    counts: { ok24: waiting ? 0 : 1, active: waiting ? 1 : 0, failed24: 0 }, unassigned: 0
-  };
+  const approved = outputs.filter((item) => item.state === "approved").map((item) => item.name);
+  const review = outputs.filter((item) => item.state === "review");
+  const ad = example.tags.includes("promotion");
+  const skipped = outputs.some((item) => item.state === "skipped");
   return (
     <main className="demo-desk" dir="rtl">
-      <div className="demo-line">
-        <div>
-          <small className="demo-caption"><Icon name="layers" size={18} />میز خبر <span>/</span> بلیزارد</small>
-          <h1>نمای کلی پروژه</h1>
+      <header className="demo-nav">
+        <Link href="/" className="nd-wordmark"><span className="ce-logo"><DeskMark/></span>میز خبر</Link>
+        <span>محیط آزمایشی</span>
+        <Link href="/" className="nd-link">بازگشت به پنل <Icon name="forward" size={15}/></Link>
+      </header>
+      <DeskHeader title="تحریریهٔ بلیزارد"
+        actions={<>
+          <button type="button" className="ce-btn" onClick={() => reset(channel ? albumExample(false) : example)}><Icon name="refresh" size={15}/>شروع دوباره</button>
+        </>}>
+        هیچ پیامی از این صفحه ارسال نمی‌شود.
+      </DeskHeader>
+      <div className="nd-tabs" role="group" aria-label="انتخاب سناریو">
+        {examples.map((entry) => <button key={entry.id} aria-pressed={example.id === entry.id}
+          onClick={() => { if (entry.id !== example.id) reset(entry); }}>{entry.name}</button>)}
+      </div>
+      <section className="demo-story" key={round}>
+        <div className="demo-source">
+          <div className="demo-caption"><Icon name={channel ? "send" : "rss"} size={16}/>اخبار وارکرفت · <bdi>{channel ? "Telegram" : "Wowhead RSS"}</bdi></div>
+          <h2>{example.title}</h2>
+          <ol className="demo-trace">
+            <li><strong>دریافت</strong><p>{channel ? collecting ? "عکس و توضیح رسیده‌اند. آلبوم هنوز کامل نیست." : "عکس و ویدیو با شناسهٔ مشترک در یک خبر ادغام شدند." : "خبر از خوراک سایت دریافت شد."}</p></li>
+            {!collecting && <li><strong>انتخاب خبر</strong><p>{ad ? "برچسب تبلیغ، پردازش را متوقف کرد." :
+              example.id === "urgent" ? "خبر فوری است و فقط به کانال اصلی می‌رود." :
+              "خبر مرتبط است. متن و ویدیو برای دو مقصد جدا آماده می‌شوند."}</p></li>}
+            {!ad && !collecting && <li><strong>آماده‌سازی</strong><p>{waiting ? "متن آماده است. کانال ویدیو منتظر فایل بات دانلود است." :
+              skipped ? "ویدیو کنار گذاشته شد. وضعیت متن تغییر نکرد." : outputs.length > 1 ? "ویدیو به خروجی دوم پیوست شد." : "پیش‌نویس کوتاه برای بازبینی آماده شد."}</p></li>}
+          </ol>
+          <details><summary>برچسب‌های ورودی</summary>
+            {example.tags.map((tag) => <code key={tag} dir="ltr">#{tag}</code>)}
+          </details>
         </div>
-        <button className="ce-btn ce-btn-sm" onClick={() => reset(channel ? albumExample(false) : example)}><Icon name="refresh" size={15} />شروع دوباره</button>
-      </div>
-      <p className="demo-note">دموی تعاملی با داده‌های ساختگی است. همهٔ تغییرات در همین صفحه می‌مانند و هیچ پیامی ارسال نمی‌شود.</p>
-      <div className="demo-controls" role="group" aria-label="انتخاب سناریو">
-        {examples.map((entry) => <button key={entry.id} className="ce-btn ce-btn-sm" aria-pressed={example.id === entry.id}
-          onClick={() => reset(entry)}>{entry.name}</button>)}
-      </div>
-      <ConnectionList connections={[connection]} automaticAllowed={false} expanded={expanded} onExpand={setExpanded} sourceName={() => channel ? "کانال خبری" : "Wowhead"}
-        renderBody={() => (
-          <div className="demo-flow" key={round}>
-            <div className="demo-source">
-              <small><Icon name={channel ? "send" : "rss"} size={15} />{channel ? "Telegram" : "Wowhead RSS"}</small>
-              <h2>{example.title}</h2>
-              <div>{example.tags.map((tag) => <code key={tag} dir="ltr">#{tag}</code>)}</div>
-            </div>
-            {channel && (
-              <div className="demo-album" role="status">
-                <span><Icon name="image" size={18} />عکس و کپشن</span>
-                <span className={collecting ? "pending" : ""}>
-                  <Icon name={collecting ? "clock" : "check"} size={16} />{collecting ? "منتظر ویدیو" : "ویدیو دریافت شد"}
-                </span>
-                {collecting ? (
-                  <button className="ce-btn ce-btn-sm ce-btn-primary" onClick={() => reset(albumExample(true))}>
-                    شبیه‌سازی تکمیل آلبوم
-                  </button>
-                ) : <strong>یک خبر، دو پیش‌نویس</strong>}
-              </div>
-            )}
-            {collecting ? null : outputs.length > 0 ? (
-              <div className="demo-branches">
-                {outputs.map((item) => <Draft key={item.id} item={item} onChange={(patch) =>
-                  setOutputs((list) => list.map((o) => o.id === item.id ? { ...o, ...patch } : o))} />)}
-              </div>
-            ) : <p className="demo-filter"><Icon name="archive" size={18} />قانون حذف تبلیغ، این مورد را پیش از ترجمه بایگانی کرد. هیچ پیش‌نویسی ساخته نشد.</p>}
-          </div>
-        )}
-      />
-      <p className="demo-note" aria-live="polite">
-        {collecting ? "عکس و ویدیو شناسهٔ آلبوم مشترک دارند. پس از رسیدن بخش دوم، هر دو با هم پردازش می‌شوند." :
-          waiting ? "متن کانال اصلی آماده است. می‌توانی همین حالا آن را تأیید کنی و ویدیو را بعداً تحویل بگیری." :
-          example.id === "urgent" ? "این خبر پس از تأیید در صف انتشار اولویت می‌گیرد." :
-          outputs.length > 0 ? "ویرایش یا رد هر خروجی فقط روی همان مقصد اثر می‌گذارد." : ""}
-      </p>
+        <div className="demo-results">
+          <div className="demo-caption" role="status"><Icon name="inbox" size={16}/>{collecting ? "در انتظار تکمیل آلبوم" : ad ? "بایگانی" :
+            review.length ? review.length.toLocaleString("fa-IR") + " خروجی منتظر تأیید" : waiting ? "در انتظار فایل" : "بررسی تمام شد"}</div>
+          {collecting ? <>
+            <h3>ویدیو هنوز نرسیده است</h3>
+            <p>تا رسیدن بخش دوم، برای این آلبوم پیش‌نویسی ساخته نمی‌شود.</p>
+            <button className="ce-btn ce-btn-primary" onClick={() => reset(albumExample(true))}>شبیه‌سازی تکمیل آلبوم</button>
+          </> : ad ? <>
+            <h3>خبر تبلیغاتی کنار گذاشته شد</h3>
+            <p>قانون حذف تبلیغ پیش از ترجمه اجرا شد. هیچ پیش‌نویسی ساخته نشد.</p>
+          </> : <>
+            {outputs.map((item) => <Draft key={item.id} item={item} onChange={(patch) =>
+              setOutputs((list) => list.map((o) => o.id === item.id ? { ...o, ...patch } : o))} />)}
+            {approved.length > 0 && <p className="demo-note" role="status">در صف ارسال آزمایشی · {approved.join("، ")}</p>}
+          </>}
+        </div>
+      </section>
     </main>
   );
 }

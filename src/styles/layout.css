@@ -1,12 +1,12 @@
 .ce-app main.ce-content { scrollbar-gutter: stable; }
 .ce-app main.ce-content:not([data-flush]) { display: block; overflow-x: hidden; overflow-y: auto; }
-.ce-app main.ce-content .ce-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: none; min-height: 0; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 56px; }
+.ce-app main.ce-content .ce-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: var(--nd-width); min-height:0; margin:0 auto; padding:var(--nd-gutter) var(--nd-gutter) 56px; }
 .ce-app main.ce-content .ce-page > * { flex: none; min-width: 0; }
 .ce-app main.ce-content .ce-page > .ce-card { flex: none; min-height: 0; display: block; overflow: hidden; overflow: clip; }
 .ce-app main.ce-content .ce-page > .ce-card > .ce-card-body { flex: none; overflow: visible; }
 .ce-app main.ce-content .ce-page > .ce-card > .ce-card-head { flex-wrap: wrap; }
 .ce-app main.ce-content .ce-page > .vc-scroll { overflow: visible; padding: 0; margin: 0; }
-.ce-app main.ce-content .ws-members-main { width: 100%; max-width: none; margin: 0; padding: 20px clamp(14px, 1.8vw, 28px) 48px; }
+.ce-app main.ce-content .ws-members-main { width:100%; max-width:var(--nd-width); margin:0 auto; padding:var(--nd-gutter) var(--nd-gutter) 48px; }
 .ce-app main.ce-content .ws-project-body { width: 100%; max-width: none; padding-inline: clamp(14px, 1.8vw, 28px); }
 .ce-app main.ce-content .np { width: 100%; max-width: none; padding: 20px clamp(14px, 1.8vw, 28px) 0; }
 .ce-app main.ce-content .ws-module-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }

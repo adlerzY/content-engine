@@ -1,5 +1,6 @@
 "use client";
 
+import { DeskHeader } from "@/components/desk-header";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -52,12 +53,13 @@ export function WorkspaceProjectsClient() {
   const [role, setRole] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [view, setView] = useState<"grid" | "list">("grid");
+  const [view, setView] = useState<"grid" | "list">("list");
 
   useEffect(() => {
     try {
-      if (localStorage.getItem("ce:view") === "list") setView("list");
+      if (localStorage.getItem("ce:view") === "grid") setView("grid");
     } catch { /* storage unavailable */ }
   }, []);
 
@@ -85,10 +87,22 @@ export function WorkspaceProjectsClient() {
 
   const visible = useMemo(() => {
     const needle = search.trim().toLocaleLowerCase();
+    const group = projects.filter((item) => filter === "all" || (filter === "pending" ? item.pending_count > 0 : item.status === filter));
     return needle
-      ? projects.filter((item) => `${item.name} ${item.slug} ${item.description}`.toLocaleLowerCase().includes(needle))
-      : projects;
-  }, [projects, search]);
+      ? group.filter((item) => `${item.name} ${item.slug} ${item.description}`.toLocaleLowerCase().includes(needle))
+      : group;
+  }, [projects, search, filter]);
+  const { active, pending, sources, withNews, paused } = useMemo(() => {
+    const totals = { active: 0, pending: 0, sources: 0, withNews: 0, paused: 0 };
+    for (const project of projects) {
+      if (project.status === "active") totals.active++;
+      if (project.status === "paused") totals.paused++;
+      if (project.pending_count > 0) totals.withNews++;
+      totals.pending += Number(project.pending_count);
+      totals.sources += Number(project.source_count);
+    }
+    return totals;
+  }, [projects]);
 
   const manager = role === "owner" || role === "administrator";
 
@@ -96,67 +110,65 @@ export function WorkspaceProjectsClient() {
 
   return (
     <Shell title="پروژه‌ها" busy={loading}>
-      <div className="ce-page">
-        <div className="ce-page-head">
-          <div>
-            <h1>پروژه‌ها</h1>
-            <p>هر پروژه یک فرایند مستقل با منابع، مقصدها و اعضای خودش است.</p>
+      <div className="ce-page nd-workspace">
+        <DeskHeader title="پروژه‌های تحریریه"
+          actions={<>
+            {manager && <Link className="ce-btn ce-btn-primary" href="/workspace/new"><Icon name="plus" size={17}/>پروژهٔ جدید</Link>}
+            <button type="button" className="ce-icon-btn" onClick={() => void load()} disabled={loading} aria-label="تازه‌سازی" title="تازه‌سازی"><Icon name="refresh" size={16}/></button>
+          </>}>
+          {projects.length > 0 ? <><span>{fa(active)} پروژهٔ فعال</span><span>{fa(sources)} منبع</span><span>{fa(pending)} خبر در صف</span></> :
+            loading ? "دریافت پروژه‌ها…" : error ? "دریافت پروژه‌ها ناموفق بود" : "هنوز پروژه‌ای ثبت نشده است."}
+        </DeskHeader>
+        {projects.length > 0 && <div className="nd-project-tools">
+          <div className="nd-tabs" role="group" aria-label="فیلتر پروژه">
+            {[["all", "همه", projects.length], ["active", "فعال", active], ["pending", "دارای خبر", withNews], ["paused","متوقف", paused]].map(([key,label,count]) =>
+              <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(String(key))}>{label}<small>{fa(Number(count))}</small></button>)}
           </div>
-          {manager && (
-            <div className="ce-page-actions">
-              <Link className="ce-btn ce-btn-primary" href="/workspace/new">
-                <Icon name="plus" size={14} />
-                پروژه جدید
-              </Link>
-            </div>
-          )}
-        </div>
-
-        <div className="vc-tools">
           <label className="vc-search">
             <Icon name="search" size={17} />
-            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جست‌وجوی پروژه…" />
+            <input type="search" aria-label="جست‌وجوی پروژه" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جست‌وجوی پروژه…" />
           </label>
-          <div className="ce-seg" role="tablist" aria-label="نمای نمایش">
-            <button type="button" role="tab" aria-selected={view === "grid"} onClick={() => changeView("grid")}>شبکه</button>
-            <button type="button" role="tab" aria-selected={view === "list"} onClick={() => changeView("list")}>فهرست</button>
+          <div className="ce-seg" role="group" aria-label="نمای پروژه‌ها">
+            <button type="button" aria-pressed={view === "grid"} aria-label="شبکه" title="شبکه" onClick={() => changeView("grid")}><Icon name="grid" size={17}/></button>
+            <button type="button" aria-pressed={view === "list"} aria-label="فهرست" title="فهرست" onClick={() => changeView("list")}><Icon name="menu" size={17}/></button>
           </div>
-        </div>
+        </div>}
 
         {error && <Alert>{error}</Alert>}
 
         <div className="vc-scroll">
           {loading && projects.length === 0 ? (
             <div className="ce-card"><Skeleton rows={3} /></div>
-          ) : visible.length === 0 ? (
+          ) : error && !projects.length ? null : visible.length === 0 ? (
             <div className="vc-empty">
               <span className="ce-empty-icon"><Icon name="layers" size={20} /></span>
-              <b>{search.trim() ? "پروژه‌ای پیدا نشد" : "هنوز پروژه‌ای ندارید"}</b>
-              <p>{search.trim() ? "عبارت دیگری را جست‌وجو کن." : "برای شروع، اولین پروژه را بساز."}</p>
-              {manager && !search.trim() && <Link className="ce-btn ce-btn-primary" href="/workspace/new">ساخت پروژه</Link>}
+              <b>{(search.trim() || filter !== "all") ? "پروژه‌ای پیدا نشد" : "هنوز پروژه‌ای ندارید"}</b>
+              <p>{(search.trim() || filter !== "all") ? "عبارت یا فیلتر دیگری را امتحان کن." : "برای شروع، اولین پروژه را بساز."}</p>
+              {projects.length > 0 && <button className="ce-btn" onClick={() => { setSearch(""); setFilter("all"); }}>نمایش همه</button>}
+              {manager && !projects.length && <Link className="ce-btn ce-btn-primary" href="/workspace/new">ساخت پروژه</Link>}
             </div>
           ) : (
             <div className={view === "grid" ? "vc-grid" : "vc-list"}>
               {visible.map((project) => (
-                <Link className="vc-card" href={`/projects/${project.id}`} key={project.id}>
+                <article className="vc-card" key={project.id} data-kind={project.kind}>
                   <div className="vc-card-top">
                     <span className="vc-mark">
                       <Icon name={projectIcon(project.icon)} size={19} />
                       {project.logo_url && <img src={project.logo_url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
                     </span>
                     <span className="vc-name">
-                      <b>{project.name}</b>
+                      <b><Link href={`/projects/${project.id}`} prefetch={false}><bdi>{project.name}</bdi></Link></b>
                       <small>{KIND_LABEL[project.kind]}</small>
                     </span>
                     <span className="vc-state" data-status={project.status}><i />{statusText(project.status)}</span>
                   </div>
-                  <p className="vc-desc">{project.description || "بدون توضیحات"}</p>
+                  <p className="vc-desc">{project.description || project.slug}</p>
                   <div className="vc-meta">
                     <span><Icon name="rss" size={13} />{fa(project.source_count)} منبع</span>
-                    <span><Icon name="news" size={13} />{fa(project.pending_count)} در صف</span>
+                    <Link className="nd-queue-link" aria-label={`میز خبر ${project.name}، ${fa(project.pending_count)} در صف`} href={`/projects/${project.id}/queue`} prefetch={false}><Icon name="inbox" size={15}/>{project.pending_count ? fa(project.pending_count) + " در صف" : "میز خبر"}</Link>
                     <span><Icon name="users" size={13} />{fa(project.member_count)} عضو</span>
                   </div>
-                </Link>
+                </article>
               ))}
             </div>
           )}

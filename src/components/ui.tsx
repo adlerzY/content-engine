@@ -1,5 +1,6 @@
 "use client";
 
+import { DeskMark } from "./identity";
 import Link from "next/link";
 import { useTelegram } from "@/lib/use-telegram";
 import { usePathname } from "next/navigation";
@@ -52,9 +53,9 @@ export function Gate() {
   const { webAvailable, issue } = useTelegram();
   return (
     <main className="ce-gate" dir="rtl">
-      <div className="ce-gate-card">
-        <span className="ce-gate-icon"><Icon name="lock" size={20} /></span>
-        <p className="ce-kicker">میز خبر</p>
+      <section className="nd-entry-panel">
+        <div className="ce-gate-card">
+        <div className="nd-wordmark"><span className="ce-logo"><DeskMark /></span>میز خبر</div>
         <h1>ورود به تحریریه</h1>
         {issue !== "unavailable" && issue !== "mini" && <p>{webAvailable
           ? "با همان حساب تلگرامی وارد شو که برای پروژه دعوت شده‌ای."
@@ -66,8 +67,9 @@ export function Gate() {
           </form>
         )}
         {(issue === "unavailable" || issue === "mini") && <button className="ce-btn" onClick={() => location.reload()}>تلاش مجدد</button>}
-        <Link href="/demo" prefetch={false} className="ce-btn ce-btn-block">دیدن دموی میز خبر</Link>
-      </div>
+        <Link href="/demo" prefetch={false} className="ce-btn ce-btn-block">دیدن دموی میز خبر <Icon name="forward" size={16}/></Link>
+        </div>
+      </section>
     </main>
   );
 }

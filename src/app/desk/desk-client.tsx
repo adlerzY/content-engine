@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChangeEvent } from "react";
+import Link from "next/link";
 import { Icon } from "@/components/icons";
 import { Badge, Field, Modal, Shell, Skeleton, Toast } from "@/components/ui";
 import type { Tone } from "@/components/ui";
@@ -13,6 +14,9 @@ type Article = {
   id: string;
   source_title: string;
   source_name?: string | null;
+  targets?: { name: string | null; enabled: boolean | null }[];
+  project_status?: string;
+  media_kinds?: string[];
   destination_name?: string | null;
   workflow_parent_id?: string | null;
   workflow_tags?: string[];
@@ -84,7 +88,7 @@ const STATUS_LABELS: Record<string, string> = {
   review_sending: "در حال آماده‌سازی",
   publishing: "در حال انتشار",
   processing: "در حال پردازش",
-  unassigned: "بدون Connection",
+  unassigned: "بدون مسیر",
   superseded: "جایگزین شد"
 };
 const statusLabel = (status: string) => STATUS_LABELS[status] || status;
@@ -141,7 +145,7 @@ function subscribeNarrow(callback: () => void) {
 }
 const getNarrow = () => window.matchMedia(NARROW_QUERY).matches;
 
-const Row = memo(function Row({ article, stamp, current, selecting, checked, onSelect, onToggle, onWarm }: {
+const Row = memo(function Row({ article, stamp, current, selecting, checked, onSelect, onToggle, onWarm, onCool }: {
   article: Article;
   stamp: number;
   current: boolean;
@@ -150,6 +154,7 @@ const Row = memo(function Row({ article, stamp, current, selecting, checked, onS
   onSelect: (id: string) => void;
   onToggle: (id: string) => void;
   onWarm: (id: string) => void;
+  onCool: () => void;
 }) {
   const tone = toneOf(article.status);
   const locked = selecting && LOCKED.has(article.status);
@@ -164,7 +169,9 @@ const Row = memo(function Row({ article, stamp, current, selecting, checked, onS
       aria-pressed={selecting ? checked : undefined}
       disabled={locked}
       onClick={() => (selecting ? onToggle(article.id) : onSelect(article.id))}
-      onPointerEnter={() => { if (!selecting) onWarm(article.id); }}
+      onPointerEnter={(event) => { if (!selecting && event.pointerType === "mouse") onWarm(article.id); }}
+      onPointerLeave={onCool}
+      onBlur={onCool}
       onFocus={() => { if (!selecting) onWarm(article.id); }}
     >
       {selecting && <span className="dk-check" data-on={checked ? "true" : undefined}>{checked && <Icon name="check" size={13} />}</span>}
@@ -174,20 +181,21 @@ const Row = memo(function Row({ article, stamp, current, selecting, checked, onS
         <span>{article.source_name || "منبع خبری"}</span>
         {article.workflow_parent_id && <b>← {article.destination_name || "مقصد حذف‌شده"}</b>}
         <span>·</span>
-        <span className="dk-state">{article.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</span>
+        <span className="dk-state">{statusLabel(article.status)}</span>
         <time>{rowTime(stamp)}</time>
       </span>
     </button>
   );
 });
 
-export function DeskClient({ projectId: requestedProjectId }: { projectId?: string } = {}) {
+export function DeskClient({ projectId: requestedProjectId, initialView }: { projectId?: string; initialView?: string } = {}) {
   const { initData, projectId: routeProjectId } = useTelegram();
   const projectId = requestedProjectId || routeProjectId;
   const endpoint = `/api/projects/${encodeURIComponent(projectId)}/queue`;
   const isNarrow = useSyncExternalStore(subscribeNarrow, getNarrow, () => false);
 
-  const [cat, setCat] = useState<Cat>("review");
+  const [subset, setSubset] = useState(initialView === "attention" || initialView === "processing" ? initialView : "");
+  const [cat, setCat] = useState<Cat>(subset ? "working" : initialView === "queued" ? "queued" : "review");
   const [source, setSource] = useState("all");
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
@@ -200,7 +208,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
   const [confirming, setConfirming] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const pickedRef = useRef(false);
+  const pickedRef = useRef(Boolean(subset || initialView === "review" || initialView === "queued"));
   const syncedRef = useRef("");
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -260,13 +268,14 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
     return articles
       .filter((article) => {
         if (CAT_OF[article.status] !== cat) return false;
+        if (cat === "working" && subset && (subset === "processing") !== ["processing", "discovered"].includes(article.status)) return false;
         if (source !== "all" && article.source_name !== source) return false;
         if (!needle) return true;
         return `${article.draft_title || ""} ${article.source_title || ""} ${article.source_name || ""} ${article.destination_name || ""} ${article.workflow_tags?.join(" ") || ""}`.toLocaleLowerCase().includes(needle);
       })
       .map((article) => ({ article, stamp: stampOf(article, cat) }))
       .sort((a, b) => b.stamp - a.stamp);
-  }, [articles, cat, source, deferredSearch]);
+  }, [articles, cat, source, deferredSearch, subset]);
 
   const items = useMemo<Item[]>(() => {
     const result: Item[] = [];
@@ -282,7 +291,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
     }
     return result;
   }, [visible]);
-    const selectable = useMemo(() => visible.filter((entry) => !LOCKED.has(entry.article.status)), [visible]);
+  const selectable = useMemo(() => visible.filter((entry) => !LOCKED.has(entry.article.status)), [visible]);
   const allPicked = selectable.length > 0 && picked.size === selectable.length;
 
   useEffect(() => {
@@ -387,7 +396,15 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
     () => apiFetch<{ article: Article }>(`${endpoint}?id=${selectedId}`, { initData, projectId }).then((result) => result.article),
     30_000
   );
-  const full = detail.data;
+  const full = detail.data?.id === selectedId ? detail.data : null;
+  const siblings = selected?.workflow_parent_id
+    ? articles.filter((other) => other.id !== selected.id && other.workflow_parent_id === selected.workflow_parent_id)
+    : [];
+  const targets = full?.targets?.filter((target) => target.enabled).map((target) => target.name) ?? [];
+  const media = full?.media_kinds ?? [];
+  const blocked = !full ? "" : full.status !== "pending_review" ? "وضعیت خبر تغییر کرده است. فهرست را تازه کن." : full.project_status !== "active" ? "برای انتشار، ابتدا پروژه را فعال کن."
+    : !targets.length ? "این خبر مقصد فعال ندارد. مسیر و مقصد را پیش از انتشار بررسی کن." : "";
+  const mediaLabels: Record<string, string> = { image: "عکس", video: "ویدیو", audio: "صوت", document: "فایل" };
   const { reload: reloadDetail } = detail;
 
   /* Refresh the open article once whenever the list reports a newer version. */
@@ -400,13 +417,13 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
     void reloadDetail();
   }, [selected, full, reloadDetail]);
 
-  useEffect(() => { setEditing(false); }, [selectedId]);
+  useEffect(() => { setEditing(false); setConfirming(false); }, [selectedId]);
 
   /* Desktop always shows something; mobile waits for a tap. */
   useEffect(() => {
-    if (isNarrow) return;
+    if (isNarrow || search !== deferredSearch) return;
     if (!visible.some((entry) => entry.article.id === selectedId)) setSelectedId(visible[0]?.article.id ?? null);
-  }, [visible, selectedId, isNarrow]);
+  }, [visible, selectedId, isNarrow, search, deferredSearch]);
 
   useEffect(() => {
     if (isNarrow || !selectedId) return;
@@ -430,17 +447,23 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
     return () => { back.offClick(closeDetail); back.hide(); };
   }, [isNarrow, view, closeDetail]);
 
+  const warmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelWarm = useCallback(() => {
+    if (warmTimer.current !== null) clearTimeout(warmTimer.current);
+  }, []);
+  useEffect(() => cancelWarm, [cancelWarm, projectId, initData]);
   const warm = useCallback((id: string) => {
     if (!initData) return;
-    prefetch(`article:${projectId}:${id}`, () =>
+    cancelWarm();
+    warmTimer.current = setTimeout(() => prefetch(`article:${projectId}:${id}`, () =>
       apiFetch<{ article: Article }>(`${endpoint}?id=${id}`, { initData, projectId }).then((result) => result.article)
-    );
-  }, [initData, projectId, endpoint]);
+    ), 160);
+  }, [initData, projectId, endpoint, cancelWarm]);
 
   /* j / k move through the list, "/" focuses search (desktop). */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector('dialog[open],.ce-modal-root')) return;
       const target = event.target as HTMLElement | null;
       const typing = Boolean(target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable));
       if (event.key === "/" && !typing) { event.preventDefault(); searchRef.current?.focus(); return; }
@@ -479,6 +502,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
       } else if (action === "reject") {
         setToast({ tone: "ok", message: "خبر به بایگانی رفت.", undoId: article.id });
       } else if (action === "restore") {
+        setSubset("");
         setCat("review");
         setSelectedId(article.id);
         setToast({ tone: "ok", message: "خبر به صف بررسی برگشت؛ انتشار خودکار انجام نمی‌شود." });
@@ -521,7 +545,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
   const restorable = selected?.status === "rejected" || selected?.status === "published";
   const draftValid = draftTitle.trim().length > 0 && draftTitle.length <= 180 && draftBody.trim().length > 0 && draftBody.length <= 2800;
   const publishPayload = editing ? { title: draftTitle, body: draftBody } : { title: currentTitle, body: currentBody };
-  const canPublish = Boolean(publishPayload.title.trim() && publishPayload.body.trim()) && (!editing || draftValid);
+  const canPublish = reviewable && !!full && !blocked && !detail.error && !detail.validating && Boolean(publishPayload.title.trim() && publishPayload.body.trim()) && (!editing || draftValid);
   const activeCat = CATS.find((item) => item.key === cat);
 
   const refreshButton = (
@@ -540,11 +564,17 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
       <div className="dk" data-view={view}>
         <section className="dk-list" aria-label="فهرست خبرها">
           <div className="dk-head">
+            <div className="nd-queue-title"><h1>{subset === "attention" ? "نیازمند پیگیری" : activeCat?.label}</h1><span>{fa(visible.length)} خبر</span>
+              {cat === "working" && (subset || attention > 0) && <button type="button" aria-pressed={!!subset} onClick={() => setSubset(subset ? "" : "attention")}>
+                {subset ? <>حذف فیلتر <Icon name="x" size={14}/></> : fa(attention) + " نیازمند پیگیری"}
+              </button>}
+            </div>
             <div className="dk-tools">
               <label className="dk-search">
                 <Icon name="search" size={18} />
                 <input
                   ref={searchRef}
+                  aria-label="جست‌وجو در خبرها"
                   type="search"
                   value={search}
                   onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)}
@@ -594,7 +624,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                   className="dk-chip"
                   aria-selected={cat === item.key}
                   data-alert={item.key === "working" && attention > 0 ? "true" : undefined}
-                  onClick={() => setCat(item.key)}
+                  onClick={() => { pickedRef.current = true; setSubset(""); setCat(item.key); }}
                 >
                   <span className="dk-chip-s">{item.short}</span>
                   <em>{fa(counts[item.key])}</em>
@@ -614,8 +644,8 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
               </div>
             ) : items.length === 0 ? (
               <div className="dk-empty">
-                <b>{search.trim() ? "نتیجه‌ای پیدا نشد" : activeCat?.empty}</b>
-                <p>{search.trim() ? "عبارت دیگری را جست‌وجو کن یا فیلتر منبع را بردار." : "با رسیدن خبر جدید این فهرست خودکار به‌روز می‌شود."}</p>
+                <b>{search.trim() || source !== "all" ? "نتیجه‌ای پیدا نشد" : subset === "attention" ? "خبری نیاز به پیگیری ندارد." : activeCat?.empty}</b>
+                <p>{search.trim() || source !== "all" ? "عبارت دیگری را جست‌وجو کن یا فیلتر منبع را بردار." : "با رسیدن خبر جدید این فهرست خودکار به‌روز می‌شود."}</p>
               </div>
             ) : (
               items.map((item) =>
@@ -632,6 +662,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                     onSelect={openArticle}
                     onToggle={togglePicked}
                     onWarm={warm}
+                    onCool={cancelWarm}
                   />
                 )
               )
@@ -671,12 +702,27 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                 <article className="dk-article" key={selected.id}>
                   <p className="dk-kicker">
                     <b>{selected.source_name || "منبع خبری"}</b>
-                    {selected.workflow_parent_id && <b>← {selected.destination_name || "مقصد حذف‌شده"}</b>}
-                    {selected.workflow_tags?.map((tag) => <span key={tag} dir="auto">#{tag}</span>)}
+                    {!reviewable && selected.workflow_parent_id && <b>← {selected.destination_name || "مقصد حذف‌شده"}</b>}
                     <span>{selected.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</span>
                     <time>{rowTime(stampOf(selected, CAT_OF[selected.status] ?? "review"))}</time>
                   </p>
 
+                  {!editing && <>
+                    {reviewable && full && !blocked && <p className="nd-recipient"><Icon name="send" size={16}/>ارسال به <strong>{targets.join("، ")}</strong>
+                      {targets.length < (full.targets?.length ?? 0) && " · فقط مقصدهای فعال"}</p>}
+                    {reviewable && blocked && <p className="nd-problem">{blocked} <Link href={`/projects/${projectId}`}>بررسی پروژه</Link></p>}
+                    {selected.status === "unassigned" && <p className="nd-problem">خبر به مسیر پردازش وصل نشده است. <Link href={`/projects/${projectId}`}>بررسی کانکشن‌ها</Link></p>}
+                    {selected.status === "processing_failed" && <p className="nd-problem">پردازش کامل نشد. <Link href={`/projects/${projectId}`}>بررسی اجرای کانکشن</Link></p>}
+                    {detail.error && <p className="nd-problem">جزئیات خبر دریافت نشد. <button onClick={() => void reloadDetail()}>تلاش مجدد</button></p>}
+                    {siblings.length > 0 && <details className="nd-siblings">
+                      <summary>خروجی‌های دیگر این خبر در فهرست ({fa(siblings.length)})</summary>
+                      {siblings.map((other) => <button key={other.id} type="button" disabled={busy !== null || selecting} onClick={() => {
+                        setCat(CAT_OF[other.status]); setSubset(""); setSource("all"); setSearch(""); openArticle(other.id);
+                      }}>
+                        <bdi>{other.destination_name || "مقصد حذف‌شده"}</bdi><span>{statusLabel(other.status)}</span>
+                      </button>)}
+                    </details>}
+                  </>}
                   {editing ? (
                     <div className="dk-edit">
                       <div>
@@ -724,6 +770,10 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                       ) : (
                         <div className="dk-body" dir="auto">{currentBody || "برای این خبر هنوز متنی ثبت نشده است."}</div>
                       )}
+                      {(media.length > 0 || !!selected.workflow_tags?.length) && <div className="nd-queue-tags">
+                        {Array.from(new Set(media)).map((kind) => <span key={kind}>{fa(media.filter((k) => k === kind).length)} {mediaLabels[kind]}</span>)}
+                        {selected.workflow_tags?.map((tag) => <span key={tag} dir="ltr">#{tag}</span>)}
+                      </div>}
                       {full && (
                         <details className="dk-origin">
                           <summary>متن اصلی منبع <Icon name="down" size={16} /></summary>
@@ -745,7 +795,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
 
               {reviewable && !editing ? (
                 <footer className="dk-bar">
-                  <button type="button" className="ce-btn ce-btn-primary" disabled={busy !== null || detail.loading || !canPublish} aria-busy={busy === "publish"} onClick={() => { haptic("tap"); setConfirming(true); }}>
+                  <button type="button" className="ce-btn ce-btn-primary" disabled={busy !== null || detail.loading || !canPublish} aria-busy={busy === "publish"} onClick={() => { haptic("tap"); void reloadDetail(); setConfirming(true); }}>
                     {busy === "publish" && <span className="ce-spin" />}
                     انتشار
                   </button>
@@ -794,7 +844,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
       )}
 
       <Modal
-        open={confirming && Boolean(selected)}
+        open={confirming && Boolean(selected) && reviewable}
         onClose={() => setConfirming(false)}
         size="sm"
         title="این نسخه منتشر شود؟"
@@ -804,8 +854,9 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
             <button
               type="button"
               className="ce-btn ce-btn-primary"
+              disabled={!canPublish || busy !== null}
               onClick={() => {
-                if (!selected) return;
+                if (!selected || !canPublish) return;
                 setConfirming(false);
                 void perform("publish", selected.id, publishPayload, neighbourOf(selected.id));
               }}
@@ -816,7 +867,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
         }
       >
         <p className="ce-quote" dir="auto">{publishPayload.title}</p>
-        <p className="ce-help">پس از انتشار، پست در مقصدهای تعیین‌شده ارسال می‌شود و حذف خودکار ندارد.</p>
+        <p className="ce-help">{detail.validating ? "بررسی مقصدهای فعال…" : detail.error ? "بررسی مقصدها انجام نشد. دوباره تلاش کن." : blocked || <>این نسخه برای <strong>{targets.join("، ")}</strong> در صف ارسال قرار می‌گیرد. حذف خودکار ندارد.</>}</p>
       </Modal>
             <Modal
         open={deleteOpen}

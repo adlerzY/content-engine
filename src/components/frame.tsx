@@ -1,6 +1,8 @@
 "use client";
 
+import { DeskMark } from "./identity";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -13,13 +15,15 @@ import { apiFetch, useResource } from "@/lib/client-api";
 import { LOGOUT_SIGNAL, useTelegram } from "@/lib/use-telegram";
 import "@/styles/vercel.css";
 
+const SectionFinder = dynamic(() => import("./section-finder"), { ssr: false });
+
 export type NavItem = { path: string; label: string; icon: IconName; exact?: boolean };
 type NavGroup = { label: string; items: NavItem[] };
 type FrameConfig = {
   base: string;
   groups: NavGroup[];
   tabs: NavItem[];
-  brand: { mark: string; name: string; sub: string };
+  brand: { name: string; sub: string };
   footer?: { href: string; label: string; icon: IconName };
   rel: (pathname: string) => string;
   flush?: (rel: string) => boolean;
@@ -27,6 +31,7 @@ type FrameConfig = {
 type ProjectInfo = { project?: { name: string; status: string } };
 
 const ACCENTS: Record<string, { label: string; brand: string; ink: string; soft: string }> = {
+  mint: { label: "نعنایی", brand: "#93d9c2", ink: "#0c2b26", soft: "rgba(147,217,194,.10)" },
   amber: { label: "کهربایی", brand: "#f2b84b", ink: "#20160a", soft: "rgba(242, 184, 75, 0.13)" },
   emerald: { label: "زمردی", brand: "#4cd3a1", ink: "#06231a", soft: "rgba(76, 211, 161, 0.13)" },
   sky: { label: "آسمانی", brand: "#6fa8ff", ink: "#071a33", soft: "rgba(111, 168, 255, 0.13)" },
@@ -112,6 +117,7 @@ function statusText(status?: string): string {
 
 function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) {
   const { status, initData } = useTelegram();
+  const [finding, setFinding] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [logoutFailed, setLogoutFailed] = useState(false);
   async function signOut() {
@@ -134,7 +140,7 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
   const [actionsEl, setActionsEl] = useState<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [accent, setAccent] = useState("amber");
+  const [accent, setAccent] = useState("mint");
   const contentRef = useRef<HTMLElement>(null);
 
   const setMeta = useCallback((next: FrameMeta) => {
@@ -159,7 +165,7 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
   }, []);
 
   useEffect(() => {
-    const preset = ACCENTS[accent] || ACCENTS.amber;
+    const preset = ACCENTS[accent] || ACCENTS.mint;
     const style = document.documentElement.style;
     style.setProperty("--brand", preset.brand);
     style.setProperty("--brand-ink", preset.ink);
@@ -168,6 +174,7 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
 
   useEffect(() => {
     setMenuOpen(false);
+    setFinding(false);
     contentRef.current?.scrollTo({ top: 0 });
   }, [pathname]);
 
@@ -177,6 +184,18 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (status === "outside" || status === "connecting") return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.code !== "KeyK" || event.altKey || event.shiftKey) return;
+      if (document.querySelector('.ce-modal-root') || menuOpen) return;
+      event.preventDefault();
+      setFinding((open) => !open);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [status, menuOpen]);
 
   function toggleMenu() {
     if (window.matchMedia("(max-width: 859px)").matches) {
@@ -216,8 +235,8 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
         {busy && <div className="ce-progress" aria-hidden="true" />}
 
         <aside className="ce-side" aria-label="ناوبری">
-          <Link href={cfg.footer?.href || "/"} className="ce-proj" title={cfg.brand.name}>
-            <span className="ce-logo">{cfg.brand.mark}</span>
+          <Link prefetch={false} href={cfg.footer?.href || "/"} className="ce-proj" title={cfg.brand.name}>
+            <span className="ce-logo"><DeskMark /></span>
             <span className="ce-proj-text">
               <b>{cfg.brand.name}</b>
               <small>{cfg.brand.sub}</small>
@@ -231,6 +250,7 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
                   <Link
                     key={item.path || "root"}
                     href={`${cfg.base}${item.path}`}
+                    prefetch={false}
                     title={item.label}
                     aria-current={isActive(rel, item) ? "page" : undefined}
                   >
@@ -241,6 +261,8 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
               </div>
             ))}
           </nav>
+          <details className="nd-theme">
+            <summary><span/>رنگ محیط</summary>
           <div className="ce-swatches" role="group" aria-label="رنگ تم">
             {Object.entries(ACCENTS).map(([key, preset]) => (
               <button
@@ -254,9 +276,10 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
               />
             ))}
           </div>
+          </details>
           {cfg.footer && (
             <div className="ce-side-foot">
-              <Link href={cfg.footer.href} title={cfg.footer.label}>
+              <Link prefetch={false} href={cfg.footer.href} title={cfg.footer.label}>
                 <Icon name={cfg.footer.icon} size={19} />
                 <span>{cfg.footer.label}</span>
               </Link>
@@ -270,25 +293,34 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
             <Icon name="menu" size={18} />
           </button>
           <div className="ce-top-title">
-            <span className="ce-crumb">{cfg.brand.name}</span>
+            <Link prefetch={false} href={cfg.base || "/"} className="ce-crumb">{cfg.brand.name}</Link>
             <i>/</i>
             <b>{title}</b>
           </div>
           <div className="ce-topbar-actions" ref={setActionsEl} />
+          <button type="button" className="nd-find-trigger" aria-label="رفتن به بخش" title="رفتن به بخش (Ctrl+K)"
+            aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" onClick={() => setFinding(true)}>
+            <Icon name="search" size={16}/><span>رفتن به بخش</span><kbd dir="ltr">Ctrl K</kbd>
+          </button>
+          {cfg.base && <Link prefetch={false} className="ce-icon-btn nd-home" href="/" title="همهٔ پروژه‌ها" aria-label="همهٔ پروژه‌ها"><Icon name="layers" size={18}/></Link>}
           {initData.startsWith("web.") && (
-            <button type="button" className="ce-btn ce-btn-sm" onClick={signOut} disabled={leaving} title="خروج از حساب">
+            <button type="button" className="ce-btn ce-btn-sm nd-sign-out" onClick={signOut} disabled={leaving} title="خروج از حساب">
               <Icon name="power" size={15} />{logoutFailed ? "تلاش مجدد برای خروج" : "خروج"}
             </button>
           )}
         </header>
 
+        {finding && <SectionFinder close={() => setFinding(false)} items={[
+          ...allItems.map((item) => ({ ...item, path: cfg.base + item.path })),
+          ...(cfg.footer ? [{ path: cfg.footer.href, label: cfg.footer.label, icon: cfg.footer.icon }] : [])
+        ]}/>}
         <main ref={contentRef} className="ce-content" data-flush={flush ? "true" : undefined}>
           {children}
         </main>
 
         <nav className="ce-tabbar" aria-label="میان‌بر">
           {cfg.tabs.map((item) => (
-            <Link key={item.path || "root"} href={`${cfg.base}${item.path}`} aria-current={isActive(rel, item) ? "page" : undefined}>
+            <Link prefetch={false} key={item.path || "root"} href={`${cfg.base}${item.path}`} aria-current={isActive(rel, item) ? "page" : undefined}>
               <Icon name={item.icon} size={22} />
               <span>{item.label}</span>
             </Link>
@@ -313,17 +345,16 @@ export function ProjectFrame({ projectId, children }: { projectId: string; child
   const name = project.data?.project?.name || "";
   const state = project.data?.project?.status;
   const base = `/projects/${encodeURIComponent(projectId)}`;
-  const mark = Array.from(name.trim())[0]?.toUpperCase() || "CE";
 
   const cfg = useMemo<FrameConfig>(() => ({
     base,
     groups: PROJECT_GROUPS,
     tabs: PROJECT_TABS,
-    brand: { mark, name: name || "پروژه", sub: statusText(state) || "پروژه" },
+    brand: { name: name || "پروژه", sub: statusText(state) || "پروژه" },
     footer: { href: "/", label: "همه پروژه‌ها", icon: "layers" },
     rel: projectRel,
     flush: (rel) => rel === "/queue"
-  }), [base, mark, name, state]);
+  }), [base, name, state]);
 
   return <AppFrame cfg={cfg}>{children}</AppFrame>;
 }
@@ -332,7 +363,7 @@ const WORKSPACE_CFG: FrameConfig = {
   base: "",
   groups: WORKSPACE_GROUPS,
   tabs: WORKSPACE_GROUPS.flatMap((group) => group.items),
-  brand: { mark: "CE", name: "مدیریت محتوا", sub: "فضای کاری" },
+  brand: { name: "میز خبر", sub: "فضای کاری" },
   rel: workspaceRel
 };
 
