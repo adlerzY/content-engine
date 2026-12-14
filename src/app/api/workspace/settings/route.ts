@@ -1,6 +1,6 @@
 import { getAdmin, listAdmins, upsertAdmin, deleteAdmin, hasPermission, type Role } from "@/lib/access";
 import { config } from "@/lib/config";
-import { verifyTelegramInitData } from "@/lib/telegram-webapp-auth";
+import { requestUserId } from "@/lib/browser-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,7 +12,7 @@ function fail(error: string, status = 400) {
 }
 
 export async function GET(request: Request) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const admin = await getAdmin(userId);
   if (!admin || !hasPermission(admin.role, "admins.manage")) return fail("برای مدیریت Workspace دسترسی کافی نداری.", 403);
@@ -21,7 +21,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const admin = await getAdmin(userId);
   if (!admin || !hasPermission(admin.role, "admins.manage")) return fail("برای مدیریت Workspace دسترسی کافی نداری.", 403);
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const admin = await getAdmin(userId);
   if (!admin || !hasPermission(admin.role, "admins.manage")) return fail("برای مدیریت Workspace دسترسی کافی نداری.", 403);

@@ -1,3 +1,5 @@
+import { ensureChannelSchema, inspectChannel } from "./telegram-source";
+import { tagsOf } from "@/lib/workflow/tags";
 import { randomUUID, createHash } from "node:crypto";
 import { db } from "@/lib/db";
 import { testProfile } from "@/lib/ai";
@@ -491,15 +493,20 @@ async function getNodeInfo(projectId: string, nodeId: string) {
 
 async function sanitizeComponentConfig(kind: NodeKind, input: Cfg, projectId: string): Promise<Cfg> {
   if (isExtendedKind(kind)) return sanitizeExtendedConfig(kind, input);
+  const tags = {
+    passTags: tagsOf(text(input.passTags, 240)).join("، "),
+    failTags: tagsOf(text(input.failTags, 240)).join("، ")
+  };
   if (kind === "rule") {
-    const field = oneOf(input.field, ["title", "excerpt", "any"] as const, "any");
+    const field = oneOf(input.field, ["title", "excerpt", "tags", "any"] as const, "any");
     const operator = oneOf(input.operator, ["contains", "not_contains", "starts_with", "regex"] as const, "contains");
     const value = text(input.value, 300);
     if (!value) throw new GraphError("مقدار شرط Rule را وارد کن.");
     if (operator === "regex") {
       try { new RegExp(value, "i"); } catch { throw new GraphError("عبارت منظم معتبر نیست."); }
     }
-    return { field, operator, value, caseSensitive: bool(input.caseSensitive, false) };
+    if (field === "tags" && !["contains", "not_contains"].includes(operator)) throw new GraphError("شرط برچسب باید وجود یا نبود آن را بررسی کند.");
+    return { ...tags, field, operator, value, caseSensitive: bool(input.caseSensitive, false) };
   }
   if (kind === "jev") {
     const instruction = text(input.instruction, 1500);
@@ -511,7 +518,7 @@ async function sanitizeComponentConfig(kind: NodeKind, input: Cfg, projectId: st
       `;
       if (!rows.length) throw new GraphError("عامل AI انتخاب‌شده معتبر نیست.");
     }
-    return { instruction, threshold: intIn(input.threshold, 0, 100, 60), agentComponentId };
+    return { ...tags, instruction, threshold: intIn(input.threshold, 0, 100, 60), agentComponentId };
   }
   if (kind === "media") {
     return {
@@ -599,10 +606,14 @@ async function storeHealth(componentId: string, status: HealthStatus, detail: st
 
 async function checkSource(projectId: string, componentId: string, sourceId: string): Promise<void> {
   const rows = await db()`
-    SELECT feed_url FROM news_sources WHERE id = ${sourceId} AND project_id = ${projectId} LIMIT 1
+    SELECT feed_url, kind FROM news_sources WHERE id = ${sourceId} AND project_id = ${projectId} LIMIT 1
   ` as unknown as Row[];
   if (!rows[0]) return storeHealth(componentId, "error", "منبع پیدا نشد.");
   try {
+    if (rows[0].kind === "telegram") {
+      await inspectChannel(str(rows[0].feed_url), projectId);
+      return storeHealth(componentId, "ok", "بات میز خبر مدیر کانال است. دریافت با وب‌هوک انجام می‌شود.");
+    }
     const response = await safeHttp({
       url: str(rows[0].feed_url),
       timeoutMs: 7_000,
@@ -823,7 +834,10 @@ export async function runAction(
       let cfg: Cfg = {};
 
       if (kind === "source") {
-        const safe = await assertSafeFeedUrl(text(input.feedUrl, 2000));
+        const telegram = input.sourceKind === "telegram";
+        if (telegram) await ensureChannelSchema();
+        const raw = text(input.feedUrl, 2000);
+        const safe = telegram ? await inspectChannel(raw, projectId, access.id) : await assertSafeFeedUrl(raw);
         const interval = intIn(input.pollIntervalMinutes, 1, 10_080, 10);
         ref = randomUUID();
         await sql`
@@ -831,7 +845,7 @@ export async function runAction(
             id, project_id, name, kind, feed_url, enabled, poll_interval_minutes,
             include_keywords, exclude_keywords, retention_days, next_fetch_at
           ) VALUES (
-            ${ref}, ${projectId}, ${name}, 'rss', ${safe.toString()}, TRUE, ${interval},
+            ${ref}, ${projectId}, ${name}, ${telegram ? "telegram" : "rss"}, ${safe.toString()}, TRUE, ${interval},
             '[]'::jsonb, '[]'::jsonb, NULL, NOW()
           )
         `;

@@ -1,3 +1,4 @@
+import { tagged, tagsOf } from "./tags";
 import { db } from "@/lib/db";
 import { runAgent } from "@/lib/ai";
 import { extractMediaUrls, planMedia, runDownloader, type Classified } from "@/lib/media";
@@ -55,9 +56,9 @@ function dedupeMedia(items: MediaEntry[]): MediaEntry[] {
   const seen = new Set<string>();
   const result: MediaEntry[] = [];
   for (const entry of items) {
-    const url = text(entry.url);
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
+    const key = text(entry.fileId) || text(entry.url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
     result.push(entry);
   }
   return result.slice(0, 8);
@@ -67,7 +68,9 @@ export function mergeItems(items: Item[]): Item {
   const out: Item = {};
   for (const item of items) {
     for (const [key, value] of Object.entries(item)) {
-      if (key === "media" && Array.isArray(value)) {
+      if (key === "tags") {
+        out.tags = tagsOf(out.tags, value);
+      } else if (key === "media" && Array.isArray(value)) {
         out.media = dedupeMedia([...(Array.isArray(out.media) ? out.media as MediaEntry[] : []), ...(value as MediaEntry[])]);
       } else if (key === "vars" && isRecord(value)) {
         out.vars = { ...(isRecord(out.vars) ? out.vars : {}), ...value };
@@ -126,9 +129,14 @@ const media: NodeHandler = {
   async execute(ctx) {
     const cfg = ctx.config;
     const item = ctx.input;
+    if (ctx.mock) return { output: item, meta: { mock: true } };
+    const withMedia = (entries: MediaEntry[]) => ({
+      ...item, media: entries,
+      tags: tagsOf(item.tags, entries.map((entry) => entry.kind === "video" ? "media.video" : "media.image"))
+    });
     const existing = Array.isArray(item.media) ? item.media as MediaEntry[] : [];
     const maxMb = clampInt(cfg.maxDirectMb, 1, 20, 20);
-    let jobs = await jobsFor(ctx.runId, ctx.node.id);
+    let jobs = ctx.dryRun ? [] : await jobsFor(ctx.runId, ctx.node.id);
     let tier = "";
     let scope = "";
     let pageError = "";
@@ -140,7 +148,7 @@ const media: NodeHandler = {
       const wantVideos = cfg.extractVideos !== false;
       let found: Classified[] = [];
 
-      if (cfg.scanArticlePage !== false && link) {
+      if (cfg.scanArticlePage !== false && link && !tagsOf(item.tags).includes("source.telegram")) {
         try {
           const report = await extractArticleMedia({
             link,
@@ -162,7 +170,7 @@ const media: NodeHandler = {
         .slice(0, 8);
 
       if (found.length === 0) {
-        return { output: { ...item, media: existing }, meta: { found: 0, tier, scope, pageError } };
+        return { output: withMedia(existing), meta: { found: 0, tier, scope, pageError } };
       }
 
       const botRows = await db()`
@@ -173,6 +181,10 @@ const media: NodeHandler = {
         { id: row.id, name: row.name, enabled: Boolean(row.enabled), platforms: platformsOf(row.config) }
       ] as [string, { id: string; name: string; enabled: boolean; platforms: string[] }]));
       const plan = await planMedia(found, routesOf(cfg), bots, { preferDirect: cfg.preferDirectUrl !== false, maxMb });
+      if (ctx.dryRun) {
+        const direct = plan.filter((entry) => entry.method === "direct");
+        return { output: withMedia(dedupeMedia([...existing, ...direct])), meta: { preview: true, found: found.length, tier, scope, pageError } };
+      }
       const telegramBots = new Map((await loadTelegramBots(ctx.projectId)).map((bot) => [bot.id, bot] as [string, TgBot]));
       const seeds: JobSeed[] = [];
 
@@ -186,10 +198,6 @@ const media: NodeHandler = {
         }
         if (entry.method !== "downloader") {
           seeds.push({ ...common, method: "skip", reason: entry.reason });
-          continue;
-        }
-        if (ctx.mock) {
-          seeds.push({ ...common, method: "skip", reason: "حالت Mock" });
           continue;
         }
 
@@ -239,7 +247,7 @@ const media: NodeHandler = {
     const merged = dedupeMedia([...existing, ...collected]);
     const firstImage = merged.find((entry) => entry.kind === "image" && text(entry.url) && !entry.fileId);
     return {
-      output: { ...item, media: merged, imageUrl: firstImage ? text(firstImage.url) : item.imageUrl },
+      output: { ...withMedia(merged), imageUrl: firstImage ? text(firstImage.url) : item.imageUrl },
       meta: { found: jobs.length, collected: collected.length, skipped, tier, scope, pageError }
     };
   }
@@ -309,9 +317,17 @@ const rule: NodeHandler = {
       pass = evaluateConditions(cfg.conditions as Condition[], cfg.combinator === "or" ? "or" : "and", ctx.scope);
     } else {
       const operator = ["contains", "not_contains", "starts_with", "regex"].includes(text(cfg.operator)) ? text(cfg.operator) : "contains";
-      pass = compare(ruleSubject(ctx.input, text(cfg.field) || "any"), operator, ctx.render(text(cfg.value)), cfg.caseSensitive === true);
+      const value = ctx.render(text(cfg.value));
+      if (cfg.field === "tags") {
+        const normalize = (v: string) => cfg.caseSensitive === true ? v : v.toLowerCase();
+        const needle = normalize(tagsOf(value)[0] || "");
+        const found = tagsOf(ctx.input.tags).some((tag) => normalize(tag) === needle);
+        pass = operator === "not_contains" ? !found : found;
+      } else {
+        pass = compare(ruleSubject(ctx.input, text(cfg.field) || "any"), operator, value, cfg.caseSensitive === true);
+      }
     }
-    return { output: ctx.input, branch: pass ? "pass" : "fail", meta: { pass } };
+    return { output: tagged(ctx.input, cfg, pass), branch: pass ? "pass" : "fail", meta: { pass } };
   }
 };
 
@@ -324,6 +340,7 @@ const jev: NodeHandler = {
   validate(node) {
     const errors: string[] = [];
     if (!text(node.config.instruction).trim()) errors.push("دستور Jev خالی است.");
+    if (text(node.config.agentComponentId) && !text(node.config.agentProfileId)) errors.push("پروفایل عامل تصمیم‌گیری در دسترس نیست.");
     errors.push(...templateErrors(text(node.config.instruction)));
     return errors;
   },
@@ -331,7 +348,7 @@ const jev: NodeHandler = {
     const cfg = ctx.config;
     const threshold = clampInt(cfg.threshold, 0, 100, 60);
     if (ctx.mock) {
-      return { output: { ...ctx.input, decision: { score: 100, reason: "mock", pass: true } }, branch: "pass", meta: { mock: true } };
+      return { output: { ...tagged(ctx.input, cfg, true), decision: { score: 100, reason: "mock", pass: true } }, branch: "pass", meta: { mock: true } };
     }
     const directive = [
       "You are a strict editorial gatekeeper.",
@@ -340,7 +357,8 @@ const jev: NodeHandler = {
       "Return title_fa as exactly PASS or FAIL.",
       "Return summary_fa in the form '<score from 0 to 100>: <one short reason>'."
     ].join("\n");
-    const profileId = text(cfg.agentComponentId) ? null : null;
+    const profileId = text(cfg.agentProfileId) || null;
+    if (text(cfg.agentComponentId) && !profileId) throw failure("پروفایل عامل تصمیم‌گیری در نسخهٔ مسیر موجود نیست. عامل را بررسی کن و مسیر را دوباره منتشر کن.");
     const result = await runAgent({
       projectId: ctx.projectId,
       profileId,
@@ -354,7 +372,7 @@ const jev: NodeHandler = {
     const verdict = parseVerdict(result.title, result.summary);
     const pass = verdict.pass && verdict.score >= threshold;
     return {
-      output: { ...ctx.input, decision: { score: verdict.score, reason: verdict.reason, pass } },
+      output: { ...tagged(ctx.input, cfg, pass), decision: { score: verdict.score, reason: verdict.reason, pass } },
       branch: pass ? "pass" : "fail",
       meta: { score: verdict.score, reason: verdict.reason, provider: result.provider, model: result.model }
     };

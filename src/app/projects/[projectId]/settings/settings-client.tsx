@@ -137,7 +137,7 @@ export function ProjectSettingsClient({ projectId }: { projectId: string }) {
           ) : <p className="ws-setup-note">برای ویرایش مشخصات پروژه باید نقش مدیر پروژه داشته باشی.</p>}
         </section>
         <section className="ws-project-panel">
-          <div className="ws-panel-head"><div><h2>چت بازبینی و فعال‌سازی</h2><p>پیش‌نویس‌های خبری برای بررسی به این چت ارسال می‌شوند. پروژه فقط پس از تنظیم منبع، مقصد انتشار و چت بازبینی فعال می‌شود.</p></div><span className={`ws-status ws-status-${project?.status || "setup"}`}><i/>{project?.status === "active" ? "فعال" : project?.status === "paused" ? "متوقف" : "در حال راه‌اندازی"}</span></div>
+          <div className="ws-panel-head"><div><h2>چت بازبینی و فعال‌سازی</h2><p>پیش‌نویس‌ها را می‌توانی از صف پنل بررسی کنی. برای دریافت دکمه‌های تأیید و رد در تلگرام، چت بازبینی را هم تنظیم کن.</p></div><span className={`ws-status ws-status-${project?.status || "setup"}`}><i/>{project?.status === "active" ? "فعال" : project?.status === "paused" ? "متوقف" : "در حال راه‌اندازی"}</span></div>
           {canEdit ? <div className="ws-project-settings-form">
             <label><span>شناسه چت بازبینی تلگرام</span><input dir="ltr" value={reviewChatId} onChange={(event) => setReviewChatId(event.target.value)} placeholder="-1001234567890 یا @username" maxLength={64}/></label>
             <div className="ws-member-form-actions"><button type="button" className="ws-secondary" onClick={() => void saveReviewChat()} disabled={saving}>ذخیره چت بازبینی</button></div>

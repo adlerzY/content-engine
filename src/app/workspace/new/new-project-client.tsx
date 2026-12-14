@@ -8,7 +8,7 @@ import { Gate, Shell, Toast } from "@/components/ui";
 import { apiFetch } from "@/lib/client-api";
 import { useTelegram } from "@/lib/use-telegram";
 
-type SourceRow = { id: string; name: string; url: string; interval: string };
+type SourceRow = { telegram?: boolean; id: string; name: string; url: string; interval: string };
 type DestRow = { id: string; name: string; chatId: string };
 type MemberRow = { id: string; userId: string; name: string; role: string };
 type StepState = { label: string; state: "wait" | "run" | "ok" | "err"; error?: string };
@@ -141,7 +141,7 @@ export function NewProjectClient() {
       label: `منبع «${row.name.trim()}»`,
       run: async () => {
         await call("/api/desk/sources", "POST", {
-          name: row.name.trim(), feedUrl: row.url.trim(), pollIntervalMinutes: Number(row.interval) || 10, retentionDays: null
+          kind: row.telegram ? "telegram" : "rss", name: row.name.trim(), feedUrl: row.url.trim(), pollIntervalMinutes: Number(row.interval) || 10, retentionDays: null
         });
       }
     }));
@@ -284,16 +284,22 @@ export function NewProjectClient() {
           )}
         </Section>
 
-        <Section n={2} title="منابع خبری" hint="RSS یا Atom؛ هر منبع زمان‌بندی مستقل دارد" optional open={Boolean(open.sources)} onToggle={() => toggle("sources")} summary={validSources.length ? `${fa(validSources.length)} منبع` : undefined}>
+        <Section n={2} title="منابع خبری" hint="فید RSS یا Atom و کانال تلگرام با بات مدیر" optional open={Boolean(open.sources)} onToggle={() => toggle("sources")} summary={validSources.length ? `${fa(validSources.length)} منبع` : undefined}>
           {sources.map((row) => (
             <div className="np-row" data-kind="source" key={row.id}>
               <input className="ce-input" placeholder="نام منبع" value={row.name} onChange={(event) => patchList(setSources, row.id, { name: event.target.value })} />
-              <input className="ce-input" dir="ltr" placeholder="https://example.com/feed.xml" value={row.url} onChange={(event) => patchList(setSources, row.id, { url: event.target.value })} />
-              <input className="ce-input" type="number" min={1} max={10080} aria-label="فاصله بررسی (دقیقه)" value={row.interval} onChange={(event) => patchList(setSources, row.id, { interval: event.target.value })} />
+              <input className="ce-input" dir="ltr" placeholder={row.telegram ? "@channel / -1001234567890" : "https://example.com/feed.xml"} value={row.url} onChange={(event) => patchList(setSources, row.id, { url: event.target.value })} />
+              {row.telegram ? <span className="ce-sub">تلگرام</span> : <input className="ce-input" type="number" min={1} max={10080} aria-label="فاصله بررسی (دقیقه)" value={row.interval} onChange={(event) => patchList(setSources, row.id, { interval: event.target.value })} />}
               <button type="button" className="ce-icon-btn" aria-label="حذف" onClick={() => dropFrom(setSources, row.id)}><Icon name="trash" size={15} /></button>
             </div>
           ))}
-          <div><button type="button" className="ce-btn ce-btn-sm" onClick={() => setSources((list) => [...list, { id: newId(), name: "", url: "", interval: "10" }])}><Icon name="plus" size={14} />افزودن منبع</button></div>
+          <div className="ce-actions">
+            {[false, true].map((telegram) => <button key={String(telegram)} type="button" className="ce-btn ce-btn-sm"
+              onClick={() => setSources((list) => [...list, { id: newId(), telegram, name: "", url: "", interval: "10" }])}>
+              <Icon name="plus" size={14} />{telegram ? "کانال تلگرام" : "فید RSS / Atom"}
+            </button>)}
+          </div>
+          {sources.some((row) => row.telegram) && <p className="ce-help">خودت و بات میز خبر باید در کانال دسترسی مدیریت داشته باشید. پس از ساخت، کانکشن مربوط به منبع را منتشر کن.</p>}
         </Section>
 
         <Section n={3} title="هوش مصنوعی" hint="یک اتصال و پروفایل پیش‌فرض برای ساخت پیش‌نویس" optional open={Boolean(open.ai)} onToggle={() => toggle("ai")} summary={useAi ? "تنظیم شد" : undefined}>

@@ -170,7 +170,8 @@ function renderPost(item: Candidate): string {
   const title = (item.draft_title || item.source_title).slice(0, 180);
   const body = (item.draft_body || item.source_excerpt || "").slice(0, 3_000);
   const label = item.origin_source_name ? `منبع اصلی: ${item.origin_source_name}` : "منبع اصلی";
-  return `<b>${escapeHtml(title)}</b>\n\n${escapeHtml(body)}\n\n<a href="${escapeHtml(item.link)}">${escapeHtml(label)}</a>`;
+  const text = body.trim() === title.trim() ? "" : `\n\n${escapeHtml(body)}`;
+  return `<b>${escapeHtml(title)}</b>${text}\n\n<a href="${escapeHtml(item.link)}">${escapeHtml(label)}</a>`;
 }
 
 async function finalizeArticle(articleId: string, projectId: string): Promise<void> {
@@ -299,7 +300,14 @@ export async function dispatchDeliveries(options: { articleId?: string; max?: nu
           OR (del.status = 'failed' AND del.updated_at <= NOW() - make_interval(mins => LEAST(60, POWER(2, LEAST(del.attempts, 6))::int)))
         )
         AND (${articleId}::text IS NULL OR del.article_id = ${articleId}::text)
-      ORDER BY del.queued_at ASC, del.created_at ASC
+        AND (del.origin <> 'auto' OR (
+          EXISTS (SELECT 1 FROM project_settings ps WHERE ps.project_id = del.project_id
+            AND ps.setting_key = 'global_kill_switch' AND ps.value #>> '{}' = 'false')
+          AND EXISTS (SELECT 1 FROM project_settings ps WHERE ps.project_id = del.project_id
+            AND ps.setting_key = 'auto_publish_enabled' AND ps.value #>> '{}' = 'true')
+        ))
+      ORDER BY COALESCE(a.workflow_tags @> '["urgency.breaking"]'::jsonb, false) DESC,
+               del.queued_at ASC, del.created_at ASC
       LIMIT 80
     ` as unknown as Candidate[];
 

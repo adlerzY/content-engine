@@ -1,5 +1,6 @@
 "use client";
 
+import { SourceFields } from "@/components/source-fields";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "@/components/icons";
@@ -67,6 +68,7 @@ export function SourcesClient() {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [name, setName] = useState("");
+  const [telegram, setTelegram] = useState(false);
   const [feedUrl, setFeedUrl] = useState("");
   const [pollInterval, setPollInterval] = useState(10);
   const [includeKeywords, setIncludeKeywords] = useState("");
@@ -107,6 +109,7 @@ export function SourcesClient() {
     setFormOpen(false);
     setAdvancedOpen(false);
     setName("");
+    setTelegram(false);
     setFeedUrl("");
     setPollInterval(10);
     setIncludeKeywords("");
@@ -124,6 +127,7 @@ export function SourcesClient() {
     const exclude = asKeywords(source.exclude_keywords);
     setEditingId(source.id);
     setName(source.name);
+    setTelegram(source.kind === "telegram");
     setFeedUrl(source.feed_url);
     setPollInterval(source.poll_interval_minutes);
     setIncludeKeywords(include);
@@ -141,7 +145,7 @@ export function SourcesClient() {
     setError("");
     setNotice("");
     const payload = {
-      name: name.trim(), feedUrl: feedUrl.trim(), pollIntervalMinutes: pollInterval,
+      kind: telegram ? "telegram" : "rss", name: name.trim(), feedUrl: feedUrl.trim(), pollIntervalMinutes: pollInterval,
       includeKeywords, excludeKeywords,
       retentionDays: sourceRetention.trim() ? Number(sourceRetention) : null
     };
@@ -154,7 +158,7 @@ export function SourcesClient() {
       const result = await response.json() as { ok?: boolean; error?: string };
       if (!response.ok || !result.ok) throw new Error(result.error || "ذخیره منبع ناموفق بود.");
       resetForm();
-      setNotice(editingId ? "تنظیمات منبع به‌روزرسانی شد." : "منبع جدید ثبت شد و در چرخه بعدی بررسی می‌شود.");
+      setNotice(editingId ? "تنظیمات منبع به‌روزرسانی شد." : "منبع ثبت شد. آن را به یک کانکشن فعال وصل کن و نسخهٔ مسیر را منتشر کن.");
       await loadData(initData);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "خطای نامشخص در ذخیره منبع.");
@@ -248,7 +252,7 @@ export function SourcesClient() {
         <div className="ce-page-head">
           <div>
             <h1>منابع خبری</h1>
-            <p>مدیریت RSS و Atom، فاصله بررسی، فیلترها و نگهداری خبرها</p>
+            <p>مدیریت فیدهای RSS و Atom، کانال‌های تلگرام و فیلترهای ورودی</p>
           </div>
           <div className="ce-page-actions">
             <button type="button" className="ce-btn" onClick={() => setSettingsOpen(true)}>
@@ -272,7 +276,7 @@ export function SourcesClient() {
           {loading && sources.length === 0 ? (
             <Skeleton rows={3} />
           ) : activeSources.length === 0 ? (
-            <Empty title="هنوز منبعی ثبت نشده است" icon="rss">با افزودن اولین منبع RSS یا Atom، دریافت خبر شروع می‌شود.</Empty>
+            <Empty title="هنوز منبعی ثبت نشده است" icon="rss">یک فید یا کانال تلگرام اضافه کن و آن را به کانکشن پروژه وصل کن.</Empty>
           ) : (
             <div className="ce-items">
               {activeSources.map((source) => {
@@ -289,10 +293,10 @@ export function SourcesClient() {
                     <div style={{ display: "grid", gap: 6 }}>
                       <div className="ce-actions">
                         <Badge tone={state.tone} dot>{state.label}</Badge>
-                        <span className="ce-sub">{source.kind.toUpperCase()} · هر {fa(source.poll_interval_minutes)} دقیقه</span>
+                        <span className="ce-sub">{source.kind === "telegram" ? "تلگرام · وب‌هوک" : `${source.kind.toUpperCase()} · هر ${fa(source.poll_interval_minutes)} دقیقه`}</span>
                       </div>
                       <div className="ce-meta">
-                        <span>آخرین بررسی: {dateTime(source.last_fetched_at, "هنوز اجرا نشده")}</span>
+                        <span>آخرین دریافت {dateTime(source.last_fetched_at, "هنوز خبری نرسیده")}</span>
                         <span>{fa(source.last_item_count)} دریافت · {fa(source.last_inserted_count)} جدید</span>
                         <span>{fa(source.pending_articles)} در صف بررسی</span>
                       </div>
@@ -362,12 +366,8 @@ export function SourcesClient() {
           <Field label="نام منبع">
             <input className="ce-input" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required placeholder="مثلاً The Verge" />
           </Field>
-          <Field label="آدرس RSS / Atom">
-            <input className="ce-input" type="url" value={feedUrl} onChange={(event) => setFeedUrl(event.target.value)} required placeholder="https://example.com/feed.xml" dir="ltr" />
-          </Field>
-          <Field label="فاصله بررسی" hint="دقیقه">
-            <input className="ce-input" type="number" min={1} max={10080} value={pollInterval} onChange={(event) => setPollInterval(Number(event.target.value))} required />
-          </Field>
+          <SourceFields telegram={telegram} locked={Boolean(editingId)} onKind={setTelegram}
+            url={feedUrl} onUrl={setFeedUrl} interval={String(pollInterval)} onInterval={(value) => setPollInterval(Number(value))} />
 
           <div>
             <button type="button" className="ce-btn ce-btn-sm ce-btn-ghost" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((value) => !value)}>
@@ -392,10 +392,10 @@ export function SourcesClient() {
             </>
           )}
 
-          <p className="ce-help">
+          {!telegram && <p className="ce-help">
             فقط فیدهای HTTPS عمومی پذیرفته می‌شوند. آدرس‌های داخلی، IP خصوصی و تغییرمسیر به مقصدهای خصوصی مسدود هستند.
             Workflow گیت‌هاب هر ۵ دقیقه اجرا می‌شود؛ برای فاصله‌های کوتاه‌تر، زمان‌بندی خارجی را هر دقیقه تنظیم کن.
-          </p>
+          </p>}
         </div>
       </Modal>
 

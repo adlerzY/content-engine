@@ -4,6 +4,7 @@ import { logActivity } from "@/lib/access";
 import { getHandler } from "@/lib/workflow/registry";
 import { mergeItems, normalizeItem } from "@/lib/workflow/nodes";
 import { renderString, renderValue, text } from "@/lib/workflow/template";
+import { commitDestination, destinationDraft, settleSource } from "./outputs";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import {
   buildRefs,
@@ -70,7 +71,7 @@ function emptyStep(nodeId: string): Step {
 }
 
 function isResolved(step: Step): boolean {
-  return step.status === "success" || step.status === "skipped" || (step.status === "failed" && step.continued);
+  return step.status === "success" || step.status === "skipped" || step.status === "failed";
 }
 
 function edgeActive(edge: FlatEdge, parent: Step): boolean {
@@ -195,126 +196,20 @@ async function failRun(run: RunRecord, message: string): Promise<void> {
     WHERE id = ${run.id} AND status IN ('running', 'queued', 'waiting')
   `;
   if (run.mode === "live" && run.article_id) {
-    await sql`
-      UPDATE articles SET status = 'processing_failed', error_message = ${message.slice(0, 500)}, updated_at = NOW()
-      WHERE id = ${run.article_id} AND project_id = ${run.project_id} AND status = 'processing'
-    `;
+    await settleSource(run.project_id, run.article_id);
     await logActivity(null, "workflow.run.failed", run.id, message.slice(0, 300), run.project_id);
   }
 }
 
-type Intent = { destinationId: string; botId: string; mode: "publish" | "review" };
-
-function collectIntents(graph: FlatGraph, steps: Map<string, Step>): { intents: Intent[]; item: Item | null } {
-  const intents: Intent[] = [];
-  let item: Item | null = null;
-  const destinations = graph.nodes.filter((node) => node.kind === "destination").sort((a, b) => a.position - b.position);
-  for (const node of destinations) {
+function collectOutputs(graph: FlatGraph, steps: Map<string, Step>, mode: RunMode) {
+  return graph.nodes.flatMap((node) => {
     const step = steps.get(node.id);
-    if (!step || step.status !== "success") continue;
-    const raw = step.meta.intent;
-    if (!isRecord(raw)) continue;
-    if (!item && step.output) item = step.output;
-    const destinationId = text(raw.destinationId);
-    if (destinationId && !intents.some((entry) => entry.destinationId === destinationId)) {
-      intents.push({ destinationId, botId: text(raw.botId), mode: raw.mode === "review" ? "review" : "publish" });
-    }
-  }
-  return { intents, item };
-}
-
-async function handoff(run: RunRecord, graph: FlatGraph, steps: Map<string, Step>): Promise<Cfg> {
-  const sql = db();
-  const articleId = run.article_id;
-  if (!articleId) throw new Error("اجرای زنده بدون خبر مرتبط است.");
-
-  const current = await sql`
-    SELECT status FROM articles WHERE id = ${articleId} AND project_id = ${run.project_id} LIMIT 1
-  ` as unknown as Array<{ status: string }>;
-  if (!current[0]) throw new Error("خبر مرتبط با این اجرا پیدا نشد.");
-  if (current[0].status !== "processing") return { resumed: true, articleStatus: current[0].status };
-
-  const { intents, item } = collectIntents(graph, steps);
-  const rootName = graph.nodes.find((node) => node.connectionId === graph.rootConnectionId)?.connectionName || "Workflow";
-  if (!item || intents.length === 0) {
-    await sql`
-      UPDATE articles SET status = 'filtered', error_message = ${`Workflow «${rootName}» این خبر را به هیچ مقصدی نرساند.`}, updated_at = NOW()
-      WHERE id = ${articleId} AND project_id = ${run.project_id} AND status = 'processing'
-    `;
-    return { filtered: true };
-  }
-
-  const title = text(item.title).trim().slice(0, 180);
-  const body = (text(item.body) || text(item.excerpt)).trim().slice(0, 2800);
-  if (!title || !body) throw new Error("خروجی نهایی Workflow عنوان یا متن معتبر ندارد.");
-  const aiUsed = graph.nodes.some((node) => {
-    const step = steps.get(node.id);
-    return node.kind === "ai_agent" && step?.status === "success" && typeof step.meta.provider === "string";
+    if (node.kind !== "destination" || step?.status !== "success" || !step.output) return [];
+    return [{
+      nodeId: node.id, destinationId: node.refId, name: node.name,
+      ...(mode === "test" ? { draft: destinationDraft(node, step.output) } : { queue: step.meta.queue })
+    }];
   });
-  const aiMode = aiUsed ? "gemini" : "original";
-  const media = Array.isArray(item.media) ? item.media as Array<Record<string, unknown>> : [];
-  const firstImage = media.find((entry) => entry.kind === "image");
-  const image = firstImage ? text(firstImage.url) : null;
-  const mediaJson = JSON.stringify(media);
-
-  const modeRows = await sql`
-    SELECT delivery_mode FROM graph_connections
-    WHERE id = ${run.connection_id} AND project_id = ${run.project_id} LIMIT 1
-  ` as unknown as Array<{ delivery_mode: string }>;
-  const killRows = await sql`
-    SELECT value FROM project_settings
-    WHERE project_id = ${run.project_id} AND setting_key = 'global_kill_switch' LIMIT 1
-  ` as unknown as Array<{ value: unknown }>;
-  const killed = killRows[0]?.value === true || killRows[0]?.value === "true";
-  const publish = !killed && modeRows[0]?.delivery_mode === "auto" && !intents.some((entry) => entry.mode === "review");
-
-  const targets = JSON.stringify(intents.map((entry) => ({ destination_id: entry.destinationId, bot_id: entry.botId })));
-
-  if (publish) {
-    const enabled = await sql`
-      SELECT COUNT(*)::int AS total FROM destinations
-      WHERE project_id = ${run.project_id} AND enabled = TRUE
-        AND id IN (SELECT jsonb_array_elements_text(${JSON.stringify(intents.map((entry) => entry.destinationId))}::jsonb))
-    ` as unknown as Array<{ total: number }>;
-    if (!Number(enabled[0]?.total || 0)) throw new Error("هیچ‌یک از مقصدهای Workflow فعال نیست.");
-    const rows = await sql`
-      WITH moved AS (
-        UPDATE articles
-        SET status = 'scheduled', draft_title = ${title}, draft_body = ${body}, ai_mode = ${aiMode},
-            image_url = COALESCE(${image}::text, image_url), workflow_media = ${mediaJson}::jsonb,
-            error_message = NULL, updated_at = NOW()
-        WHERE id = ${articleId} AND project_id = ${run.project_id} AND status = 'processing'
-        RETURNING id, project_id
-      )
-      INSERT INTO article_deliveries (article_id, destination_id, project_id, origin, status, attempts, error_message, queued_at, updated_at, bot_id)
-      SELECT moved.id, t.destination_id, moved.project_id, 'auto', 'queued', 0, NULL, NOW(), NOW(), NULLIF(t.bot_id, '')
-      FROM moved
-      CROSS JOIN jsonb_to_recordset(${targets}::jsonb) AS t(destination_id text, bot_id text)
-      INNER JOIN destinations d ON d.id = t.destination_id AND d.project_id = moved.project_id AND d.enabled = TRUE
-      ON CONFLICT (article_id, destination_id) DO NOTHING
-      RETURNING destination_id
-    `;
-    if (!rows.length) throw new Error("ثبت ارسال‌ها انجام نشد؛ وضعیت خبر تغییر کرده است.");
-    return { mode: "publish", destinations: rows.length };
-  }
-
-  await sql.transaction((tx) => [
-    tx`DELETE FROM article_workflow_targets WHERE article_id = ${articleId} AND project_id = ${run.project_id}`,
-    tx`
-      INSERT INTO article_workflow_targets (article_id, project_id, destination_id, bot_id)
-      SELECT ${articleId}, ${run.project_id}, t.destination_id, COALESCE(t.bot_id, '')
-      FROM jsonb_to_recordset(${targets}::jsonb) AS t(destination_id text, bot_id text)
-      ON CONFLICT DO NOTHING
-    `,
-    tx`
-      UPDATE articles
-      SET status = 'review_sending', draft_title = ${title}, draft_body = ${body}, ai_mode = ${aiMode},
-          image_url = COALESCE(${image}::text, image_url), workflow_media = ${mediaJson}::jsonb,
-          error_message = NULL, updated_at = NOW() - INTERVAL '1 day'
-      WHERE id = ${articleId} AND project_id = ${run.project_id} AND status = 'processing'
-    `
-  ]);
-  return { mode: "review", destinations: intents.length };
 }
 
 async function yieldRun(run: RunRecord): Promise<void> {
@@ -406,6 +301,18 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
       incoming.set(edge.to, [...(incoming.get(edge.to) || []), edge]);
     }
 
+    // Only the AI stages upstream of this destination count towards its draft.
+    function hasTranslation(id: string, visited = new Set<string>()): boolean {
+      if (visited.has(id)) return false;
+      visited.add(id);
+      return (incoming.get(id) || []).some((edge) => {
+        const parent = steps.get(edge.from);
+        if (!parent || !edgeActive(edge, parent)) return false;
+        return (nodes.get(edge.from)?.kind === "ai_agent" && Boolean(parent.meta.provider))
+          || hasTranslation(edge.from, visited);
+      });
+    }
+
     const runStep = async (node: FlatNode, timeoutMs: number): Promise<void> => {
       const step = steps.get(node.id) as Step;
       const handler = getHandler(node.kind);
@@ -473,6 +380,13 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
         step.output = normalizeItem(result.output);
         step.meta = result.meta || {};
         step.branch = handler.branching ? (result.branch ?? "fail") : null;
+        if (node.kind === "destination" && !result.skip) {
+          if (run.mode === "live") {
+            step.meta.queue = await commitDestination(run, node, step.output, hasTranslation(node.id));
+          } else {
+            destinationDraft(node, step.output);
+          }
+        }
         step.status = result.skip ? "skipped" : "success";
         step.finishedAt = Date.now();
         step.durationMs = step.finishedAt - (step.startedAt || step.finishedAt);
@@ -513,26 +427,8 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
         WHERE id = ${run.id} AND status = 'running'
       `;
 
-      const broken = graph.nodes.find((node) => {
-        const step = steps.get(node.id);
-        return Boolean(step && step.status === "failed" && !step.continued);
-      });
-      if (broken) {
-        const brokenStep = steps.get(broken.id) as Step;
-        for (const node of graph.nodes) {
-          const step = steps.get(node.id) as Step;
-          if (step.status === "pending" || step.status === "waiting") {
-            step.status = "skipped";
-            step.error = "run_failed";
-            step.finishedAt = Date.now();
-            await persistStep(run, node, step, redact);
-          }
-        }
-        const message = `مرحله «${broken.name}» ناموفق بود: ${redact.redactText(brokenStep.error || "")}`;
-        await failRun(run, message);
-        return { status: "failed", progressed: true, failed: true, more: false, busy: false, message };
-      }
-
+      // Wait and failure only affect descendants. An explicit join is blocked
+      // by a failed input, so it cannot accidentally publish incomplete content.
       const ready: FlatNode[] = [];
       let changed = false;
       let wake: number | null = null;
@@ -551,11 +447,15 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
         }
         const states = parents.map((edge) => steps.get(edge.from) as Step);
         if (!states.every(isResolved)) continue;
-        if (parents.some((edge, index) => edgeActive(edge, states[index]))) {
+        const blocked = states.some((parent) =>
+          (parent.status === "failed" && !parent.continued) ||
+          (parent.status === "skipped" && parent.error === "run_failed")
+        );
+        if (!blocked && parents.some((edge, index) => edgeActive(edge, states[index]))) {
           ready.push(node);
         } else {
           step.status = "skipped";
-          step.error = null;
+          step.error = blocked ? "run_failed" : null;
           step.finishedAt = Date.now();
           await persistStep(run, node, step, redact);
           changed = true;
@@ -596,18 +496,26 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
       }
     }
 
-    let result: Cfg;
+    // Resume checkpoints written by the previous executor before it handed off.
     if (run.mode === "live") {
-      try {
-        result = await handoff(run, graph, steps);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "تحویل خروجی Workflow ناموفق بود.";
-        await failRun(run, message);
-        return { status: "failed", progressed: true, failed: true, more: false, busy: false, message };
+      for (const node of graph.nodes) {
+        const step = steps.get(node.id);
+        if (node.kind !== "destination" || step?.status !== "success" || !step.output || step.meta.queue) continue;
+        step.meta.queue = await commitDestination(run, node, step.output, hasTranslation(node.id));
+        await persistStep(run, node, step, redact);
       }
-    } else {
-      const collected = collectIntents(graph, steps);
-      result = { item: collected.item, intents: collected.intents, delivered: false };
+    }
+    const outputs = collectOutputs(graph, steps, run.mode);
+    const result = { outputs, filtered: outputs.length === 0, ...(run.mode === "test" ? { delivered: false } : {}) };
+    const broken = graph.nodes.find((node) => {
+      const step = steps.get(node.id);
+      return step?.status === "failed" && !step.continued;
+    });
+    if (broken) {
+      const message = `مرحله «${broken.name}» ناموفق بود. ${redact.redactText(steps.get(broken.id)?.error || "")}`;
+      await sql`UPDATE graph_runs SET output = ${jsonParam(redact.redactJson(result))}::jsonb WHERE id = ${run.id} AND status = 'running'`;
+      await failRun(run, message);
+      return { status: "failed", progressed: true, failed: true, more: false, busy: false, message };
     }
 
     await sql`
@@ -616,6 +524,7 @@ async function executeRun(run: RunRecord, until: number): Promise<RunOutcome> {
           finished_at = NOW(), lease_until = NULL, resume_at = NULL, updated_at = NOW()
       WHERE id = ${run.id} AND status = 'running'
     `;
+    if (run.mode === "live" && run.article_id) await settleSource(run.project_id, run.article_id);
     return { status: "success", progressed: true, failed: false, more: true, busy: false };
   } catch (error) {
     const message = error instanceof Error ? error.message : "خطای ناشناخته در اجرای Workflow.";
@@ -679,48 +588,38 @@ async function createRun(input: NewRun): Promise<{ id: string; created: boolean 
   return { id: existing[0].id, created: false };
 }
 
-export async function startLiveRunForArticle(
-  projectId: string,
-  articleId: string,
-  workflow: { connectionId: string; versionId: string }
-): Promise<string> {
-  await ensureWorkflowSchema();
-  const rows = await db()`
-    SELECT link, source_title, source_excerpt, image_url, published_at, origin_source_name
-    FROM articles WHERE id = ${articleId} AND project_id = ${projectId} LIMIT 1
-  ` as unknown as Array<Record<string, unknown>>;
-  const row = rows[0];
-  if (!row) throw new Error("خبر پیدا نشد.");
-  const excerpt = text(row.source_excerpt);
-  const published = toMs(row.published_at);
-  const created = await createRun({
-    projectId,
-    connectionId: workflow.connectionId,
-    versionId: workflow.versionId,
-    snapshot: null,
-    articleId,
-    trigger: "article",
-    mode: "live",
-    input: {
-      title: text(row.source_title),
-      excerpt,
-      body: excerpt,
-      link: text(row.link),
-      imageUrl: row.image_url ? text(row.image_url) : null,
-      sourceName: row.origin_source_name ? text(row.origin_source_name) : "",
-      publishedAt: isoOrNull(published),
-      vars: {}
-    },
-    options: {},
-    dedupKey: `article:${articleId}`
-  });
-  if (!created.created) {
-    const existing = await db()`SELECT status FROM graph_runs WHERE id = ${created.id} LIMIT 1` as unknown as Array<{ status: string }>;
-    const status = existing[0]?.status || "";
-    if (status === "failed") await resetFailedSteps(created.id, projectId);
-    else if (status === "success" || status === "cancelled") throw new Error("اجرای قبلی این خبر پایان یافته است.");
+export async function startLiveRunsForArticle(projectId: string, articleId: string): Promise<boolean> {
+  const sql = db();
+  // Retry only the failed runs of the original set, preserving pinned versions.
+  const prior = await sql`
+    SELECT id, status FROM graph_runs
+    WHERE project_id = ${projectId} AND article_id = ${articleId} AND mode = 'live'
+  `;
+  if (prior.length) {
+    for (const row of prior) if (row.status === "failed") await resetFailedSteps(String(row.id), projectId);
+    await settleSource(projectId, articleId);
+    return true;
   }
-  return created.id;
+  // Take all matching subscriptions in one statement. The source is fetched once.
+  const created = await sql`
+    INSERT INTO graph_runs (id, project_id, connection_id, version_id, article_id, dedup_key, input)
+    SELECT gen_random_uuid()::text, a.project_id, c.id, v.id, a.id, 'article:' || a.id || ':' || c.id,
+      jsonb_build_object('title', a.source_title, 'excerpt', COALESCE(a.source_excerpt, ''),
+        'body', COALESCE(a.source_excerpt, ''), 'link', a.link, 'imageUrl', a.image_url,
+        'media', COALESCE(a.workflow_media, '[]'::jsonb), 'tags', COALESCE(a.workflow_tags, '[]'::jsonb),
+        'sourceName', COALESCE(a.origin_source_name, ''), 'publishedAt', a.published_at, 'vars', '{}'::jsonb)
+    FROM articles a
+    JOIN graph_connections c ON c.project_id = a.project_id AND c.enabled
+    JOIN graph_versions v ON v.project_id = c.project_id AND v.connection_id = c.id AND v.id = c.published_version_id
+    WHERE a.project_id = ${projectId} AND a.id = ${articleId} AND a.status = 'processing'
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v.snapshot->'nodes') n
+        WHERE n->>'kind' = 'source' AND n->>'connectionId' = c.id AND n->>'refId' = a.origin_source_id
+      )
+    ON CONFLICT (project_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
+    RETURNING id
+  `;
+  return created.length > 0;
 }
 
 export async function startTestRun(
@@ -730,7 +629,7 @@ export async function startTestRun(
   input: {
     source: "draft" | "published";
     mock: boolean;
-    sample: { title: string; excerpt: string; link: string; imageUrl: string; sourceName: string };
+    sample: { title: string; excerpt: string; link: string; imageUrl: string; sourceName: string; media?: unknown[]; tags?: unknown[] };
   }
 ): Promise<string> {
   await ensureWorkflowSchema();
@@ -771,6 +670,8 @@ export async function startTestRun(
       body: excerpt,
       link: input.sample.link.trim().slice(0, 2000),
       imageUrl: input.sample.imageUrl.trim().slice(0, 2000) || null,
+      media: input.sample.media ?? [],
+      tags: input.sample.tags ?? [],
       sourceName: input.sample.sourceName.trim().slice(0, 200),
       vars: {}
     },

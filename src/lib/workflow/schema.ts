@@ -3,7 +3,7 @@ import { ensureSchema } from "@/lib/schema-runner";
 
 const STATEMENTS: string[] = [
   `ALTER TABLE graph_connections ADD COLUMN IF NOT EXISTS published_version_id TEXT`,
-    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS workflow_media JSONB`,
+  `ALTER TABLE articles ADD COLUMN IF NOT EXISTS workflow_media JSONB`,
   `ALTER TABLE article_deliveries ADD COLUMN IF NOT EXISTS bot_id TEXT`,
   `CREATE TABLE IF NOT EXISTS graph_versions (
     id TEXT PRIMARY KEY,
@@ -75,6 +75,9 @@ const STATEMENTS: string[] = [
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS graph_variables_unique_idx ON graph_variables (project_id, scope_key, name)`,
+  `ALTER TABLE articles ADD COLUMN IF NOT EXISTS workflow_parent_id TEXT, ADD COLUMN IF NOT EXISTS workflow_destination_id TEXT, ADD COLUMN IF NOT EXISTS workflow_tags JSONB`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS articles_workflow_output_idx ON articles (project_id, workflow_parent_id, workflow_destination_id) WHERE workflow_parent_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS graph_runs_article_idx ON graph_runs (project_id, article_id) WHERE article_id IS NOT NULL`,
   `CREATE TABLE IF NOT EXISTS article_workflow_targets (
     article_id TEXT NOT NULL,
     project_id TEXT NOT NULL,

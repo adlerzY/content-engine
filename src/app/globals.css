@@ -339,7 +339,7 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var
 
 .ce-seg { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .ce-seg button { height: 32px; padding: 0 14px; border-radius: 7px; color: var(--fg-3); font-size: 14px; transition: background 0.14s, color 0.14s; }
-.ce-seg button[aria-selected="true"] { background: var(--surface-3); box-shadow: 0 0 0 1px var(--line-2); color: var(--fg); }
+.ce-seg button[aria-selected="true"], .ce-seg button[aria-pressed="true"] { background: var(--surface-3); box-shadow: 0 0 0 1px var(--line-2); color: var(--fg); }
 
 /* ───────── Lists ───────── */
 

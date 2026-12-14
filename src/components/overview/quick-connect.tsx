@@ -119,7 +119,7 @@ export function QuickConnect({ data, projectBase, busy, onClose, onSubmit }: {
             <button type="button" role="tab" aria-selected={mode === "manual"} onClick={() => setMode("manual")}>دستی (با تأیید)</button>
             <button type="button" role="tab" aria-selected={mode === "auto"} onClick={() => setMode("auto")}>خودکار</button>
           </div>
-          <span className="ce-help">در حالت دستی هر خبر برای تأیید به چت‌های بازبینی می‌رود. حالت خودکار بدون بازبینی منتشر می‌کند.</span>
+          <span className="ce-help">حالت دستی برای هر مقصد یک پیش‌نویس می‌سازد. حالت خودکار به اجازهٔ انتشار در تنظیمات پروژه و خاموش بودن توقف اضطراری نیاز دارد.</span>
         </div>
       </div>
     </Modal>

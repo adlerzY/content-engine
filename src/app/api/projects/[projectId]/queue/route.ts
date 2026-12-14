@@ -1,3 +1,4 @@
+import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { db } from "@/lib/db";
 import { authorizeProject } from "@/lib/workspaces";
 import { logActivity } from "@/lib/access";
@@ -25,8 +26,10 @@ function validateDraft(title: unknown, body: unknown): { title: string; body: st
   return { title: cleanTitle, body: cleanBody };
 }
 async function getArticle(projectId: string, id: string): Promise<Article | null> {
+  await ensureWorkflowSchema();
   const rows = await db()`
-    SELECT id, link, origin_source_name AS source_name, origin_source_id, source_title, source_excerpt,
+    SELECT id, link, origin_source_name AS source_name, workflow_parent_id, workflow_tags,
+           (SELECT d.name FROM destinations d WHERE d.project_id = articles.project_id AND d.id = articles.workflow_destination_id) AS destination_name, origin_source_id, source_title, source_excerpt,
            published_at, status, draft_title, draft_body, ai_mode, error_message,
            created_at, updated_at, published_at_actual, review_chat_id, review_message_id
     FROM articles WHERE id = ${id} AND project_id = ${projectId} LIMIT 1
@@ -52,6 +55,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
   }
 
   try {
+    await ensureWorkflowSchema();
     // The list intentionally omits the heavy text columns (excerpt + draft body);
     // they are loaded per article through the detail branch above.
     const rows = await db()`
@@ -63,11 +67,12 @@ export async function GET(request: Request, context: { params: Promise<{ project
         COALESCE((
           SELECT json_agg(row_to_json(recent))
           FROM (
-            SELECT id, origin_source_name AS source_name, source_title, draft_title,
+            SELECT id, origin_source_name AS source_name, workflow_parent_id, workflow_tags,
+           (SELECT d.name FROM destinations d WHERE d.project_id = articles.project_id AND d.id = articles.workflow_destination_id) AS destination_name, source_title, draft_title,
                    link, ai_mode, CASE WHEN status = 'discovered' THEN 'processing' ELSE status END AS status,
                    error_message, published_at, published_at_actual, created_at, updated_at
             FROM articles
-            WHERE project_id = ${projectId} AND status <> 'superseded'
+            WHERE project_id = ${projectId} AND status NOT IN ('superseded', 'routed')
               AND (
                 status NOT IN ('published', 'rejected', 'filtered')
                 OR id IN (

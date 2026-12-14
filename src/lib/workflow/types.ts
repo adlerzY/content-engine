@@ -22,7 +22,7 @@ export type FlatNode = {
 };
 
 export type FlatEdge = { id: string; from: string; to: string; branch: Branch; link: boolean };
-export type FlatGraph = { rootConnectionId: string; nodes: FlatNode[]; edges: FlatEdge[] };
+export type FlatGraph = { deliveryPolicy?: "per_destination"; rootConnectionId: string; nodes: FlatNode[]; edges: FlatEdge[] };
 
 export type ArticleCtx = { id: string; sourceId: string | null; sourceName: string | null };
 

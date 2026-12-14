@@ -1,3 +1,5 @@
+import { receiveChannelPost, type ChannelPost } from "@/lib/telegram-source";
+import { timingSafeEqual } from "node:crypto";
 import { config } from "@/lib/config";
 import { db } from "@/lib/db";
 import {
@@ -44,6 +46,8 @@ type TelegramMessage = {
 
 type TelegramUpdate = {
   update_id: number;
+  channel_post?: ChannelPost;
+  edited_channel_post?: ChannelPost;
   message?: TelegramMessage;
   callback_query?: {
     id: string;
@@ -367,7 +371,7 @@ async function handleCallback(update: NonNullable<TelegramUpdate["callback_query
 export async function POST(request: Request) {
   const expected = config.telegramWebhookSecret;
   const supplied = request.headers.get("x-telegram-bot-api-secret-token") || "";
-  if (supplied !== expected) return Response.json({ ok: false }, { status: 401 });
+  if (Buffer.byteLength(supplied) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) return Response.json({ ok: false }, { status: 401 });
 
   let update: TelegramUpdate;
   try {
@@ -377,7 +381,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    if (update.callback_query) await handleCallback(update.callback_query);
+    const post = update.channel_post ?? update.edited_channel_post;
+    if (post) await receiveChannelPost(update.update_id, post);
+    else if (update.callback_query) await handleCallback(update.callback_query);
     else if (update.message) await handleMessage(update.message);
     return Response.json({ ok: true });
   } catch (error) {
