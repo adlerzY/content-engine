@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
-import Script from "next/script";
 import { TelegramProvider } from "@/lib/use-telegram";
 import "./globals.css";
 import "@/styles/layout.css";
@@ -28,8 +27,6 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="fa" dir="rtl" className={vazirmatn.variable}>
       <body>
-        {/* Loaded before hydration so initData is available on the first client render. */}
-        <Script src="https://telegram.org/js/telegram-web-app.js" strategy="beforeInteractive" />
         <TelegramProvider>{children}</TelegramProvider>
       </body>
     </html>

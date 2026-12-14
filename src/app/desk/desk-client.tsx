@@ -13,6 +13,9 @@ type Article = {
   id: string;
   source_title: string;
   source_name?: string | null;
+  destination_name?: string | null;
+  workflow_parent_id?: string | null;
+  workflow_tags?: string[];
   source_excerpt?: string | null;
   draft_title: string | null;
   draft_body?: string | null;
@@ -169,6 +172,7 @@ const Row = memo(function Row({ article, stamp, current, selecting, checked, onS
       <span className="dk-row-meta">
         <i />
         <span>{article.source_name || "منبع خبری"}</span>
+        {article.workflow_parent_id && <b>← {article.destination_name || "مقصد حذف‌شده"}</b>}
         <span>·</span>
         <span className="dk-state">{article.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</span>
         <time>{rowTime(stamp)}</time>
@@ -258,7 +262,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
         if (CAT_OF[article.status] !== cat) return false;
         if (source !== "all" && article.source_name !== source) return false;
         if (!needle) return true;
-        return `${article.draft_title || ""} ${article.source_title || ""}`.toLocaleLowerCase().includes(needle);
+        return `${article.draft_title || ""} ${article.source_title || ""} ${article.source_name || ""} ${article.destination_name || ""} ${article.workflow_tags?.join(" ") || ""}`.toLocaleLowerCase().includes(needle);
       })
       .map((article) => ({ article, stamp: stampOf(article, cat) }))
       .sort((a, b) => b.stamp - a.stamp);
@@ -544,7 +548,7 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                   type="search"
                   value={search}
                   onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)}
-                  placeholder="جست‌وجو در عنوان‌ها"
+                  placeholder="عنوان، منبع، مقصد یا برچسب"
                   enterKeyHint="search"
                 />
                 <kbd>/</kbd>
@@ -667,6 +671,8 @@ export function DeskClient({ projectId: requestedProjectId }: { projectId?: stri
                 <article className="dk-article" key={selected.id}>
                   <p className="dk-kicker">
                     <b>{selected.source_name || "منبع خبری"}</b>
+                    {selected.workflow_parent_id && <b>← {selected.destination_name || "مقصد حذف‌شده"}</b>}
+                    {selected.workflow_tags?.map((tag) => <span key={tag} dir="auto">#{tag}</span>)}
                     <span>{selected.ai_mode === "gemini" ? "پیش‌نویس AI" : "متن منبع"}</span>
                     <time>{rowTime(stampOf(selected, CAT_OF[selected.status] ?? "review"))}</time>
                   </p>

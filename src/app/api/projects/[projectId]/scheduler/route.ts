@@ -21,7 +21,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
         FROM workspace_projects WHERE id = ${projectId} LIMIT 1
       `,
       sql`
-        SELECT id, name, enabled, last_status, last_error, last_fetched_at, next_fetch_at,
+        SELECT id, name, kind, enabled, last_status, last_error, last_fetched_at, next_fetch_at,
                last_item_count, last_inserted_count
         FROM news_sources
         WHERE project_id = ${projectId} AND archived_at IS NULL

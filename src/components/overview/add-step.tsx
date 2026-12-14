@@ -1,5 +1,6 @@
 "use client";
 
+import { SourceFields } from "@/components/source-fields";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "@/components/icons";
@@ -33,6 +34,7 @@ function initialValues(kind: NodeKind, initial: { name: string; config: Cfg } | 
   const b = (key: string, fallback: boolean) => (typeof c[key] === "boolean" ? c[key] as boolean : fallback);
   return {
     name: initial?.name || "",
+    sourceKind: "rss",
     feedUrl: "",
     interval: "10",
     chatId: "",
@@ -44,6 +46,8 @@ function initialValues(kind: NodeKind, initial: { name: string; config: Cfg } | 
     field: s("field", "any"),
     operator: s("operator", "contains"),
     value: s("value"),
+    passTags: s("passTags"),
+    failTags: s("failTags"),
     caseSensitive: b("caseSensitive", false),
     threshold: s("threshold", "60"),
     agentComponentId: s("agentComponentId"),
@@ -88,7 +92,7 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
     event.preventDefault();
     let config: Cfg = {};
     if (!nameOnly) {
-      if (kind === "source") config = { feedUrl: text("feedUrl"), pollIntervalMinutes: Number(text("interval")) };
+      if (kind === "source") config = { sourceKind: text("sourceKind"), feedUrl: text("feedUrl"), pollIntervalMinutes: Number(text("interval")) };
       if (kind === "destination") config = { chatId: text("chatId") };
       if (kind === "ai_agent") {
         config = {
@@ -101,6 +105,7 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
       }
       if (kind === "rule") config = { field: text("field"), operator: text("operator"), value: text("value"), caseSensitive: flag("caseSensitive") };
       if (kind === "jev") config = { instruction: text("instruction"), threshold: Number(text("threshold")), agentComponentId: text("agentComponentId") };
+      if (kind === "rule" || kind === "jev") config = { ...config, passTags: text("passTags"), failTags: text("failTags") };
       if (kind === "media") {
         config = {
           extractImages: flag("extractImages"),
@@ -138,16 +143,9 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
       </label>
 
       {!nameOnly && kind === "source" && (
-        <>
-          <label className="ce-field">
-            <span className="ce-label">آدرس RSS / Atom</span>
-            <input className="ce-input" dir="ltr" type="url" value={text("feedUrl")} onChange={(e) => set("feedUrl", e.target.value)} placeholder="https://example.com/feed.xml" required />
-          </label>
-          <label className="ce-field">
-            <span className="ce-label">فاصله بررسی <small>دقیقه</small></span>
-            <input className="ce-input" type="number" min={1} max={10080} value={text("interval")} onChange={(e) => set("interval", e.target.value)} required />
-          </label>
-        </>
+        <SourceFields telegram={text("sourceKind") === "telegram"} onKind={(on) => set("sourceKind", on ? "telegram" : "rss")}
+          url={text("feedUrl")} onUrl={(url) => set("feedUrl", url)}
+          interval={text("interval")} onInterval={(value) => set("interval", value)} />
       )}
 
       {!nameOnly && kind === "destination" && (
@@ -200,10 +198,11 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
           <div className="ce-grid-2">
             <label className="ce-field">
               <span className="ce-label">بررسی روی</span>
-              <select className="ce-select" value={text("field")} onChange={(e) => set("field", e.target.value)}>
+              <select className="ce-select" value={text("field")} onChange={(e) => { set("field", e.target.value); if (e.target.value === "tags") set("operator", "contains"); }}>
                 <option value="any">عنوان و متن</option>
                 <option value="title">فقط عنوان</option>
                 <option value="excerpt">فقط متن</option>
+                <option value="tags">برچسب دقیق</option>
               </select>
             </label>
             <label className="ce-field">
@@ -211,8 +210,8 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
               <select className="ce-select" value={text("operator")} onChange={(e) => set("operator", e.target.value)}>
                 <option value="contains">شامل باشد</option>
                 <option value="not_contains">شامل نباشد</option>
-                <option value="starts_with">شروع شود با</option>
-                <option value="regex">عبارت منظم</option>
+                {text("field") !== "tags" && <option value="starts_with">شروع شود با</option>}
+                {text("field") !== "tags" && <option value="regex">عبارت منظم</option>}
               </select>
             </label>
           </div>
@@ -244,6 +243,21 @@ export function ComponentForm({ kind, initial, profiles, agents, busy, submitLab
             </label>
           </div>
         </>
+      )}
+
+      {!nameOnly && (kind === "rule" || kind === "jev") && (
+        <details open={Boolean(initial?.config.passTags || initial?.config.failTags)}>
+          <summary className="ce-label">برچسب‌گذاری نتیجه</summary>
+          <div className="ce-grid-2">
+            {["passTags", "failTags"].map((key) => (
+              <label className="ce-field" key={key}>
+                <span className="ce-label">{key === "passTags" ? "در صورت عبور" : "در صورت رد"}</span>
+                <input className="ce-input" dir="auto" value={text(key)} onChange={(e) => set(key, e.target.value)} placeholder={key === "passTags" ? "وارکرفت، آپدیت" : "نیازمند بررسی"} maxLength={240} />
+              </label>
+            ))}
+          </div>
+          <p className="ce-hint">با ویرگول جدا کن. می‌توانی در شرط بعدی یک برچسب را بررسی کنی. برچسب‌ها در متن کانال منتشر نمی‌شوند.</p>
+        </details>
       )}
 
       {!nameOnly && kind === "media" && (

@@ -10,7 +10,7 @@ import { Gate } from "@/components/ui";
 import { FrameContext } from "@/components/frame-context";
 import type { FrameMeta } from "@/components/frame-context";
 import { apiFetch, useResource } from "@/lib/client-api";
-import { useTelegram } from "@/lib/use-telegram";
+import { LOGOUT_SIGNAL, useTelegram } from "@/lib/use-telegram";
 import "@/styles/vercel.css";
 
 export type NavItem = { path: string; label: string; icon: IconName; exact?: boolean };
@@ -111,7 +111,24 @@ function statusText(status?: string): string {
 }
 
 function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) {
-  const { status } = useTelegram();
+  const { status, initData } = useTelegram();
+  const [leaving, setLeaving] = useState(false);
+  const [logoutFailed, setLogoutFailed] = useState(false);
+  async function signOut() {
+    setLeaving(true);
+    setLogoutFailed(false);
+    try {
+      const result = await fetch("/api/auth/logout", { method: "POST", headers: { "x-telegram-init-data": initData } });
+      if (!result.ok && result.status !== 403) throw new Error();
+      if (result.ok) {
+        try { localStorage.setItem(LOGOUT_SIGNAL, String(Date.now())); } catch { /* storage unavailable */ }
+      }
+      window.location.replace("/");
+    } catch {
+      setLeaving(false);
+      setLogoutFailed(true);
+    }
+  }
   const pathname = usePathname() ?? "";
   const [meta, setMetaState] = useState<FrameMeta>(EMPTY_META);
   const [actionsEl, setActionsEl] = useState<HTMLElement | null>(null);
@@ -177,6 +194,7 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
   }
 
   if (status === "outside") return <Gate />;
+  if (status === "connecting") return <main className="ce-gate" role="status">بررسی دسترسی…</main>;
 
   const rel = cfg.rel(pathname);
   const allItems = cfg.groups.flatMap((group) => group.items);
@@ -257,6 +275,11 @@ function AppFrame({ cfg, children }: { cfg: FrameConfig; children: ReactNode }) 
             <b>{title}</b>
           </div>
           <div className="ce-topbar-actions" ref={setActionsEl} />
+          {initData.startsWith("web.") && (
+            <button type="button" className="ce-btn ce-btn-sm" onClick={signOut} disabled={leaving} title="خروج از حساب">
+              <Icon name="power" size={15} />{logoutFailed ? "تلاش مجدد برای خروج" : "خروج"}
+            </button>
+          )}
         </header>
 
         <main ref={contentRef} className="ce-content" data-flush={flush ? "true" : undefined}>

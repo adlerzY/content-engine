@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
-import { config } from "@/lib/config";
-import { verifyTelegramInitData } from "@/lib/telegram-webapp-auth";
+import { ensureWorkflowSchema } from "@/lib/workflow/schema";
+import { requestUserId } from "@/lib/browser-session";
 import { canManageProjectMembers, resolveProjectAccess } from "@/lib/workspaces";
 
 export const runtime = "nodejs";
@@ -13,7 +13,7 @@ function fail(error: string, status = 400) {
 }
 
 export async function GET(request: Request, context: { params: Promise<{ projectId: string }> }) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const { projectId } = await context.params;
   const access = await resolveProjectAccess(userId, projectId);
@@ -38,7 +38,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ projectId: string }> }) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const { projectId } = await context.params;
   if (!(await canManageProjectMembers(userId, projectId))) return fail("برای ویرایش پروژه دسترسی مدیر لازم است.", 403);
@@ -75,10 +75,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ proje
   try {
     const sql = db();
     if (status === "active") {
-      const [sourceRows, destinationRows, reviewRows, routeRows] = await Promise.all([
+      await ensureWorkflowSchema();
+      const [sourceRows, destinationRows, routeRows] = await Promise.all([
         sql`SELECT COUNT(*)::int AS total FROM news_sources WHERE project_id = ${projectId} AND enabled = TRUE AND archived_at IS NULL`,
         sql`SELECT COUNT(*)::int AS total FROM destinations WHERE project_id = ${projectId} AND enabled = TRUE`,
-        sql`SELECT value FROM project_settings WHERE project_id = ${projectId} AND setting_key = 'review_chat_id' LIMIT 1`,
         sql`SELECT (
               EXISTS (
                 SELECT 1 FROM destinations d
@@ -87,6 +87,13 @@ export async function PATCH(request: Request, context: { params: Promise<{ proje
               OR NOT EXISTS (
                 SELECT 1 FROM news_sources s
                 WHERE s.project_id = ${projectId} AND s.enabled = TRUE AND s.archived_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM graph_connections c
+                    JOIN graph_versions v ON v.project_id = c.project_id AND v.id = c.published_version_id
+                    CROSS JOIN LATERAL jsonb_array_elements(v.snapshot->'nodes') n
+                    WHERE c.project_id = s.project_id AND c.enabled AND n->>'kind' = 'source'
+                      AND n->>'connectionId' = c.id AND n->>'refId' = s.id
+                  )
                   AND NOT EXISTS (
                     SELECT 1
                     FROM publish_rules r
@@ -101,15 +108,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ proje
       ]);
       const sourceCount = Number((sourceRows[0] as { total: number } | undefined)?.total || 0);
       const destinationCount = Number((destinationRows[0] as { total: number } | undefined)?.total || 0);
-      const reviewValue = (reviewRows[0] as { value?: unknown } | undefined)?.value;
-      const reviewChat = typeof reviewValue === "string" ? reviewValue.trim() : "";
       const hasRoute = Boolean((routeRows[0] as { has_route?: boolean } | undefined)?.has_route);
-      const legacyReviewChat = projectId === "content-engine" ? config.telegramAdminChatId : "";
       const missing: string[] = [];
       if (sourceCount < 1) missing.push("حداقل یک منبع خبری فعال");
       if (destinationCount < 1) missing.push("حداقل یک مقصد انتشار فعال");
-      if (!hasRoute) missing.push("یک مقصد پیش‌فرض یا Rule فعال برای همه منابع");
-      if (!reviewChat && !legacyReviewChat) missing.push("شناسه چت بازبینی در مقصدها و قوانین");
+      if (!hasRoute) missing.push("یک کانکشن منتشرشده یا مسیر تحویل فعال برای هر منبع");
       if (missing.length) return fail(`برای فعال‌سازی پروژه این موارد را کامل کن: ${missing.join("، ")}.`, 409);
     }
 

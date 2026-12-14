@@ -7,6 +7,7 @@ import { sanitizeRuntime } from "@/lib/workflow/node-config";
 import { getHandler } from "@/lib/workflow/registry";
 import { hasErrors, validateGraph, type ValidationRefs } from "@/lib/workflow/validate";
 import { asObject } from "@/lib/workflow/util";
+import { settleSource } from "./outputs";
 import { findOwnershipConflicts, ownershipMessage } from "@/lib/workflow/ownership";
 import { WorkflowError, type Branch, type Cfg, type FlatEdge, type FlatGraph, type FlatNode, type Issue } from "@/lib/workflow/types";
 
@@ -29,12 +30,20 @@ export function graphHash(graph: FlatGraph): string {
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((node) => ({ id: node.id, kind: node.kind, refId: node.refId, connectionId: node.connectionId, config: node.config, runtime: node.runtime }));
   const edges = [...graph.edges].sort((a, b) => a.id.localeCompare(b.id)).map((edge) => [edge.from, edge.to, edge.branch]);
-  return createHash("sha256").update(stable({ nodes, edges })).digest("hex");
+  const targets = nodes.filter((node) => node.kind === "destination");
+  const mixed = targets.some((node) => node.config.mode === "review") && targets.some((node) => node.config.mode !== "review");
+  const policy = mixed && graph.deliveryPolicy ? { deliveryPolicy: graph.deliveryPolicy } : {};
+  return createHash("sha256").update(stable({ nodes, edges, ...policy })).digest("hex");
 }
 
 function asGraph(value: unknown): FlatGraph {
   const parsed = asObject(value) as unknown as FlatGraph;
   if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) throw new WorkflowError("Snapshot نسخه معتبر نیست.", 500);
+  // A legacy mixed workflow used a single human gate. Keep it until republished.
+  if (!parsed.deliveryPolicy && parsed.nodes.some((node) => node.kind === "destination" && node.config.mode === "review")) {
+    return { ...parsed, nodes: parsed.nodes.map((node) => node.kind === "destination"
+      ? { ...node, config: { ...node.config, mode: "review" } } : node) };
+  }
   return parsed;
 }
 
@@ -59,8 +68,13 @@ export async function loadDraftGraph(
   const [connRows, nodeRows, edgeRows, linkRows] = await Promise.all([
     sql`SELECT id, name FROM graph_connections WHERE id = ${connectionId} AND project_id = ${projectId} LIMIT 1`,
     sql`
-      SELECT n.id, n.component_id, n.config AS node_config, n.position, c.kind, c.name, c.ref_id, c.config AS comp_config
-      FROM graph_nodes n INNER JOIN graph_components c ON c.id = n.component_id
+      SELECT n.id, n.component_id, n.config AS node_config, n.position, c.kind, c.name, c.ref_id,
+        CASE WHEN c.kind = 'jev' AND c.config->>'agentComponentId' <> ''
+          THEN c.config || jsonb_build_object('agentProfileId', COALESCE(NULLIF(agent.ref_id, ''), agent.config->>'profileId'))
+          ELSE c.config END AS comp_config
+      FROM graph_nodes n INNER JOIN graph_components c ON c.id = n.component_id AND c.project_id = n.project_id
+      LEFT JOIN graph_components agent ON c.kind = 'jev' AND agent.project_id = n.project_id
+        AND agent.id = c.config->>'agentComponentId' AND agent.kind = 'ai_agent'
       WHERE n.connection_id = ${connectionId} AND n.project_id = ${projectId}
       ORDER BY n.position ASC, n.created_at ASC
     `,
@@ -123,7 +137,7 @@ export async function loadDraftGraph(
     }
   }
 
-  return { rootConnectionId: connectionId, nodes: [...nodeMap.values()], edges: [...edgeMap.values()] };
+  return { deliveryPolicy: "per_destination", rootConnectionId: connectionId, nodes: [...nodeMap.values()], edges: [...edgeMap.values()] };
 }
 
 export async function buildRefs(projectId: string): Promise<ValidationRefs> {
@@ -159,7 +173,7 @@ async function crossChecks(projectId: string, connectionId: string, graph: FlatG
   return rows.map((row) => ({
     level: "warn" as const,
     code: "shared_source",
-    message: `Connection «${String(row.name)}» نیز با همین منبع منتشر شده است؛ فقط قدیمی‌ترین Connection فعال اجرا می‌شود.`
+    message: `Connection «${String(row.name)}» نیز با همین منبع منتشر شده است؛ دریافت بین مسیرها مشترک است و هر مسیر جدا اجرا می‌شود.`
   }));
 }
 
@@ -232,7 +246,8 @@ export async function publishConnection(projectId: string, connectionId: string,
   const ownConflicts = await findOwnershipConflicts(
     projectId,
     connectionId,
-    graph.nodes.filter((node) => node.kind === "source" && node.connectionId === connectionId && node.refId).map((node) => node.refId as string)
+    graph.nodes.filter((node) => node.kind === "source" && node.connectionId === connectionId && node.refId).map((node) => node.refId as string),
+    graph.nodes.filter((node) => node.kind === "destination" && node.refId).map((node) => node.refId as string)
   );
   if (ownConflicts.length) throw new WorkflowError(ownershipMessage(ownConflicts), 409);
   const hash = graphHash(graph);
@@ -269,7 +284,8 @@ export async function rollbackConnection(projectId: string, connectionId: string
   const rollbackConflicts = await findOwnershipConflicts(
     projectId,
     connectionId,
-    snapshot.nodes.filter((node) => node.kind === "source" && node.connectionId === connectionId && node.refId).map((node) => node.refId as string)
+    snapshot.nodes.filter((node) => node.kind === "source" && node.connectionId === connectionId && node.refId).map((node) => node.refId as string),
+    snapshot.nodes.filter((node) => node.kind === "destination" && node.refId).map((node) => node.refId as string)
   );
   if (rollbackConflicts.length) throw new WorkflowError(ownershipMessage(rollbackConflicts), 409);
   if (hasErrors(issues)) {
@@ -446,32 +462,6 @@ export async function loadVariableValues(projectId: string, connectionIds: strin
   };
 }
 
-export async function findPublishedWorkflow(
-  projectId: string,
-  sourceId: string
-): Promise<{ connectionId: string; versionId: string; name: string } | null> {
-  await ensureWorkflowSchema();
-
-  const rows = await db()`
-    SELECT c.id, c.name, c.published_version_id FROM graph_connections c
-    INNER JOIN graph_versions v ON v.id = c.published_version_id
-    WHERE c.project_id = ${projectId} AND c.enabled = TRUE
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements(v.snapshot->'nodes') n
-        WHERE n->>'kind' = 'source' AND n->>'connectionId' = c.id AND n->>'refId' = ${sourceId}
-      )
-    ORDER BY c.created_at ASC LIMIT 1
-  ` as unknown as Row[];
-
-  return rows[0]
-    ? {
-        connectionId: String(rows[0].id),
-        versionId: String(rows[0].published_version_id),
-        name: String(rows[0].name),
-      }
-    : null;
-}
-
 export async function listRuns(projectId: string, connectionId: string | null, limit = 30) {
   await ensureWorkflowSchema();
   return await db()`
@@ -496,24 +486,39 @@ export async function getRunDetail(projectId: string, runId: string) {
   ` as unknown as Row[];
   if (!runs[0]) throw new WorkflowError("اجرا پیدا نشد.", 404);
   const steps = await sql`
-    SELECT node_id, kind, name, status, attempts, input, output, branch, error, meta, next_attempt_at, started_at, finished_at, duration_ms
-    FROM graph_run_steps WHERE run_id = ${runId} AND project_id = ${projectId}
-    ORDER BY started_at ASC NULLS LAST, name ASC
+    SELECT s.node_id, s.kind, s.name, s.status, s.attempts, s.input, s.output, s.branch, s.error, s.meta,
+           s.next_attempt_at, s.started_at, s.finished_at, s.duration_ms,
+           a.status AS delivery_status, a.draft_title, a.workflow_tags
+    FROM graph_run_steps s
+    LEFT JOIN articles a ON s.kind = 'destination' AND a.project_id = s.project_id
+      AND a.id = s.meta->'queue'->>'articleId' AND a.workflow_parent_id = ${runs[0].article_id}::text
+    WHERE s.run_id = ${runId} AND s.project_id = ${projectId}
+    ORDER BY s.started_at ASC NULLS LAST, s.name ASC
   `;
   return { run: runs[0], steps };
 }
 
 export async function resetFailedSteps(runId: string, projectId: string): Promise<void> {
+  // Claim the retry and reopen its source in the same statement. A concurrent
+  // worker can never pick up a retry while the source still shows as terminal.
   await db()`
-    UPDATE graph_run_steps
-    SET status = 'pending', error = NULL, next_attempt_at = NULL, attempts = 0, finished_at = NULL
-    WHERE run_id = ${runId} AND project_id = ${projectId}
-      AND (status IN ('failed', 'waiting') OR (status = 'skipped' AND error = 'run_failed'))
-  `;
-  await db()`
-    UPDATE graph_runs
-    SET status = 'queued', error = NULL, finished_at = NULL, resume_at = NULL, lease_until = NULL, updated_at = NOW()
-    WHERE id = ${runId} AND project_id = ${projectId}
+    WITH claimed AS (
+      UPDATE graph_runs r
+      SET status = 'queued', error = NULL, output = NULL, finished_at = NULL,
+          resume_at = NULL, lease_until = NULL, updated_at = NOW()
+      WHERE r.id = ${runId} AND r.project_id = ${projectId} AND r.status IN ('failed', 'cancelled')
+      RETURNING id, project_id, mode, article_id
+    ), reopened AS (
+      UPDATE articles a SET status = 'processing', error_message = NULL, updated_at = NOW()
+      FROM claimed c WHERE c.mode = 'live' AND a.project_id = c.project_id AND a.id = c.article_id
+        AND a.status IN ('processing_failed', 'rejected', 'routed', 'filtered')
+    )
+    UPDATE graph_run_steps s
+    SET status = 'pending', error = NULL, meta = NULL, output = NULL, next_attempt_at = NULL,
+        attempts = 0, finished_at = NULL, started_at = NULL, duration_ms = NULL
+    FROM claimed c WHERE s.run_id = c.id AND s.project_id = c.project_id
+      AND ((s.status = 'failed' AND COALESCE(s.meta->>'continued', 'false') <> 'true')
+           OR s.status = 'waiting' OR (s.status = 'skipped' AND s.error = 'run_failed'))
   `;
 }
 
@@ -525,10 +530,7 @@ export async function cancelRun(projectId: string, runId: string, actorId: numbe
   ` as unknown as Row[];
   if (!rows[0]) throw new WorkflowError("این اجرا قابل لغو نیست.", 409);
   if (rows[0].mode === "live" && rows[0].article_id) {
-    await db()`
-      UPDATE articles SET status = 'rejected', error_message = 'اجرای Workflow لغو شد.', updated_at = NOW()
-      WHERE id = ${String(rows[0].article_id)} AND project_id = ${projectId} AND status = 'processing'
-    `;
+    await settleSource(projectId, String(rows[0].article_id));
   }
   await logActivity(actorId, "workflow.run.cancel", runId, "", projectId);
 }
@@ -558,12 +560,6 @@ export async function retryRun(projectId: string, runId: string, actorId: number
   const run = rows[0];
   if (!run || !["failed", "cancelled"].includes(String(run.status))) throw new WorkflowError("فقط اجرای ناموفق یا لغوشده قابل تلاش مجدد است.", 409);
   await resetFailedSteps(runId, projectId);
-  if (run.mode === "live" && run.article_id) {
-    await db()`
-      UPDATE articles SET status = 'processing', error_message = NULL, updated_at = NOW()
-      WHERE id = ${String(run.article_id)} AND project_id = ${projectId} AND status IN ('processing_failed', 'rejected')
-    `;
-  }
   await logActivity(actorId, "workflow.run.retry", runId, "", projectId);
 }
 
@@ -582,13 +578,7 @@ export async function purgeWorkflowHistory(projectId: string, days: number): Pro
     RETURNING article_id, mode
   ` as unknown as Row[];
   const articleIds = stale.filter((row) => row.mode === "live" && row.article_id).map((row) => String(row.article_id));
-  if (articleIds.length) {
-    await sql`
-      UPDATE articles SET status = 'processing_failed', error_message = 'مهلت کلی اجرای Workflow به پایان رسید.', updated_at = NOW()
-      WHERE project_id = ${projectId} AND status = 'processing'
-        AND id IN (SELECT jsonb_array_elements_text(${JSON.stringify(articleIds)}::jsonb))
-    `;
-  }
+  for (const articleId of new Set(articleIds)) await settleSource(projectId, articleId);
   await sql`
     DELETE FROM graph_runs WHERE id IN (
       SELECT id FROM graph_runs
@@ -616,10 +606,10 @@ export async function latestSampleForConnection(projectId: string, connectionId:
   const sourceIds = graph.nodes.filter((node) => node.kind === "source" && node.refId).map((node) => node.refId as string);
   if (sourceIds.length === 0) throw new WorkflowError("این Connection منبعی ندارد.", 422);
   const rows = await db()`
-    SELECT source_title, source_excerpt, link, image_url, origin_source_name
+    SELECT source_title, source_excerpt, link, image_url, origin_source_name, workflow_tags, workflow_media
     FROM articles
     WHERE project_id = ${projectId}
-      AND origin_source_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(sourceIds)}::jsonb))
+      AND workflow_parent_id IS NULL AND origin_source_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(sourceIds)}::jsonb))
     ORDER BY COALESCE(published_at, created_at) DESC
     LIMIT 1
   ` as unknown as Row[];
@@ -630,6 +620,8 @@ export async function latestSampleForConnection(projectId: string, connectionId:
     excerpt: String(row.source_excerpt || ""),
     link: String(row.link || ""),
     imageUrl: row.image_url ? String(row.image_url) : "",
+    media: Array.isArray(row.workflow_media) ? row.workflow_media : [],
+    tags: Array.isArray(row.workflow_tags) ? row.workflow_tags : [],
     sourceName: String(row.origin_source_name || "")
   };
 }
@@ -639,8 +631,13 @@ export async function batchPinnedHashes(projectId: string): Promise<Map<string, 
   const [connRows, nodeRows, edgeRows, linkRows, snapshotRows] = await Promise.all([
     sql`SELECT id FROM graph_connections WHERE project_id = ${projectId}`,
     sql`
-      SELECT n.id, n.connection_id, n.component_id, n.config AS node_config, c.kind, c.name, c.ref_id, c.config AS comp_config
-      FROM graph_nodes n INNER JOIN graph_components c ON c.id = n.component_id
+      SELECT n.id, n.connection_id, n.component_id, n.config AS node_config, c.kind, c.name, c.ref_id,
+        CASE WHEN c.kind = 'jev' AND c.config->>'agentComponentId' <> ''
+          THEN c.config || jsonb_build_object('agentProfileId', COALESCE(NULLIF(agent.ref_id, ''), agent.config->>'profileId'))
+          ELSE c.config END AS comp_config
+      FROM graph_nodes n INNER JOIN graph_components c ON c.id = n.component_id AND c.project_id = n.project_id
+      LEFT JOIN graph_components agent ON c.kind = 'jev' AND agent.project_id = n.project_id
+        AND agent.id = c.config->>'agentComponentId' AND agent.kind = 'ai_agent'
       WHERE n.project_id = ${projectId}
     `,
     sql`SELECT id, connection_id, from_node, to_node, branch FROM graph_edges WHERE project_id = ${projectId}`,
@@ -723,7 +720,7 @@ export async function batchPinnedHashes(projectId: string): Promise<Map<string, 
       }
     }
     if (valid) {
-      hashes.set(connectionId, graphHash({ rootConnectionId: connectionId, nodes: [...nodeMap.values()], edges: [...edgeMap.values()] }));
+      hashes.set(connectionId, graphHash({ deliveryPolicy: "per_destination", rootConnectionId: connectionId, nodes: [...nodeMap.values()], edges: [...edgeMap.values()] }));
     }
   }
   return hashes;

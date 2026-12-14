@@ -1,3 +1,4 @@
+import { ensureChannelSchema, inspectChannel } from "@/lib/telegram-source";
 import { db } from "@/lib/db";
 import { authorizeProject, projectIdFromRequest } from "@/lib/workspaces";
 import { assertSafeFeedUrl } from "@/lib/feed-security";
@@ -10,9 +11,6 @@ function unauthorized() {
   return Response.json({ ok: false, error: "Unauthorized" }, { status: 401, headers: { "Cache-Control": "no-store" } });
 }
 
-function getInitData(request: Request): string {
-  return request.headers.get("x-telegram-init-data") || "";
-}
 
 function parseKeywords(value: unknown): string[] {
   const values = Array.isArray(value)
@@ -51,6 +49,7 @@ export async function GET(request: Request) {
   if (!(await authorizeProject(request, "sources.manage", projectId))) return unauthorized();
 
   try {
+    await ensureChannelSchema();
     const sources = await db()`
       SELECT source.id, source.name, source.kind, source.feed_url, source.enabled,
              source.poll_interval_minutes, source.include_keywords, source.exclude_keywords,
@@ -58,7 +57,7 @@ export async function GET(request: Request) {
              source.last_fetched_at, source.next_fetch_at,
              source.last_item_count, source.last_inserted_count,
              source.archived_at, source.created_at,
-             COUNT(article.id)::int AS total_articles,
+             COUNT(article.id) FILTER (WHERE article.workflow_parent_id IS NULL)::int AS total_articles,
              COUNT(article.id) FILTER (WHERE article.status = 'pending_review')::int AS pending_articles
       FROM news_sources AS source
       LEFT JOIN articles AS article ON article.origin_source_id = source.id AND article.project_id = ${projectId}
@@ -130,14 +129,16 @@ export async function POST(request: Request) {
 
   const name = typeof payload.name === "string" ? payload.name.trim() : "";
   const feedUrl = typeof payload.feedUrl === "string" ? payload.feedUrl.trim() : "";
-  const pollIntervalMinutes = validInterval(payload.pollIntervalMinutes);
-  const retentionDays = validRetention(payload.retentionDays);
+  const telegram = payload.kind === "telegram";
+  const pollIntervalMinutes = telegram ? 10 : validInterval(payload.pollIntervalMinutes);
+  const retentionDays = validRetention(payload.retentionDays ?? null);
   if (!name || name.length > 80 || !feedUrl || feedUrl.length > 2_000 || pollIntervalMinutes === null || retentionDays === undefined) {
     return Response.json({ ok: false, error: "نام، آدرس فید یا مقادیر زمان‌بندی معتبر نیستند." }, { status: 400 });
   }
 
   try {
-    const safeUrl = await assertSafeFeedUrl(feedUrl);
+    await ensureChannelSchema();
+    const safeUrl = telegram ? await inspectChannel(feedUrl, projectId, access.id) : (await assertSafeFeedUrl(feedUrl)).toString();
     const includeKeywords = parseKeywords(payload.includeKeywords);
     const excludeKeywords = parseKeywords(payload.excludeKeywords);
     const idRows = await db()`
@@ -146,7 +147,7 @@ export async function POST(request: Request) {
         include_keywords, exclude_keywords, retention_days, next_fetch_at
       )
       VALUES (
-        gen_random_uuid()::text, ${projectId}, ${name}, 'rss', ${safeUrl.toString()}, TRUE,
+        gen_random_uuid()::text, ${projectId}, ${name}, ${telegram ? "telegram" : "rss"}, ${safeUrl}, TRUE,
         ${pollIntervalMinutes}, ${JSON.stringify(includeKeywords)}::jsonb,
         ${JSON.stringify(excludeKeywords)}::jsonb, ${retentionDays}, NOW()
       )
@@ -155,7 +156,9 @@ export async function POST(request: Request) {
     await logActivity(access.id, "source.create", String(idRows[0]?.id || ""), name, projectId);
     return Response.json({ ok: true, sourceId: idRows[0]?.id }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Source creation failed";
+    const message = error instanceof Error && error.message.includes("news_sources_telegram_channel_idx")
+      ? "این کانال از قبل در منابع پروژه ثبت شده است."
+      : error instanceof Error ? error.message : "ثبت منبع انجام نشد.";
     return Response.json({ ok: false, error: message }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
 }
@@ -177,11 +180,11 @@ export async function PATCH(request: Request) {
 
   try {
     const existingRows = await db()`
-      SELECT id, name, feed_url, poll_interval_minutes, include_keywords,
+      SELECT id, name, kind, archived_at, feed_url, poll_interval_minutes, include_keywords,
              exclude_keywords, retention_days, enabled
       FROM news_sources WHERE id = ${sourceId} AND project_id = ${projectId} LIMIT 1
     ` as unknown as Array<{
-      id: string; name: string; feed_url: string; poll_interval_minutes: number;
+      id: string; name: string; kind: string; archived_at: string | null; feed_url: string; poll_interval_minutes: number;
       include_keywords: unknown; exclude_keywords: unknown; retention_days: number | null; enabled: boolean;
     }>;
     const existing = existingRows[0];
@@ -201,6 +204,10 @@ export async function PATCH(request: Request) {
       return Response.json({ ok: false, error: "مقادیر منبع معتبر نیستند." }, { status: 400 });
     }
 
+    if (existing.kind === "telegram") {
+      if (rawUrl !== existing.feed_url) return Response.json({ ok: false, error: "شناسهٔ کانال قابل تغییر نیست." }, { status: 400 });
+      if (enabled && (!existing.enabled || existing.archived_at)) await inspectChannel(existing.feed_url, projectId, access.id);
+    }
     const safeUrl = rawUrl === existing.feed_url
       ? new URL(existing.feed_url)
       : await assertSafeFeedUrl(rawUrl);

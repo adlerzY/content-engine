@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
 import { getAdmin } from "@/lib/access";
-import { verifyTelegramInitData } from "@/lib/telegram-webapp-auth";
+import { requestUserId } from "@/lib/browser-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +20,7 @@ function slugify(value: string): string {
 }
 
 export async function GET(request: Request) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("برای مشاهده Workspace باید از تلگرام وارد شوی.", 401);
 
   try {
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const admin = await getAdmin(userId);
   if (!admin || !["owner", "administrator"].includes(admin.role)) return fail("فقط مدیر Workspace می‌تواند پروژه جدید بسازد.", 403);

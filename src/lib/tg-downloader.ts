@@ -375,7 +375,10 @@ export async function handleReply(message: IncomingMessage): Promise<{
   if (mine.length === 0) return { handled: false, wake: null };
 
   const replied = message.reply_to_message?.message_id;
-  const job = (replied ? mine.find((entry) => Number(entry.request_message_id) === replied) : undefined) || mine[0];
+  const job = replied
+    ? mine.find((entry) => Number(entry.request_message_id) === replied)
+    : mine.length === 1 ? mine[0] : undefined;
+  if (!job) return { handled: false, wake: null };
   const media = pick(message);
   const accepted = media !== null && (media.kind === "video" || job.kind === "image" || job.platform === "twitter");
 

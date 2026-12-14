@@ -17,7 +17,7 @@ type Status = {
 };
 type Version = { id: string; version: number; note: string; created_at: string; is_published: boolean };
 type RunRow = { id: string; status: string; mode: string; trigger: string; error: string | null; created_at: string; finished_at: string | null; version: number | null; article_title: string | null; output?: unknown };
-type StepRow = { node_id: string; kind: string; name: string; status: string; attempts: number; input: unknown; output: unknown; branch: string | null; error: string | null; meta: unknown; duration_ms: number | null };
+type StepRow = { delivery_status?: string | null; draft_title?: string | null; workflow_tags?: string[]; node_id: string; kind: string; name: string; status: string; attempts: number; input: unknown; output: unknown; branch: string | null; error: string | null; meta: unknown; duration_ms: number | null };
 type Detail = { run: RunRow; steps: StepRow[] };
 type Variable = { id: string; scope_key: string; name: string; is_secret: boolean; value: unknown; has_value: boolean };
 type Tab = "publish" | "test" | "runs" | "vars";
@@ -38,6 +38,11 @@ function preview(value: unknown): string {
   return output.length > 4000 ? `${output.slice(0, 4000)}\n…` : output;
 }
 
+const DELIVERY: Record<string, string> = {
+  pending_review: "در انتظار تأیید", processing: "آماده‌سازی", review_sending: "ارسال برای بازبینی",
+  rejected: "رد شده", scheduled: "در صف انتشار", publishing: "در حال ارسال", published: "منتشر شده"
+};
+
 function Steps({ detail }: { detail: Detail }) {
   return (
     <div className="ov-plan">
@@ -57,6 +62,17 @@ function Steps({ detail }: { detail: Detail }) {
               {step.branch ? ` · ${step.branch === "pass" ? "عبور" : "رد"}` : ""}
             </small>
           </div>
+          {step.kind === "destination" && step.status === "success" && (
+            <div className="ov-inline">
+              {detail.run.mode === "test" ? <Badge tone="info">پیش‌نمایش، بدون ارسال</Badge> :
+                <Badge tone={step.delivery_status === "published" ? "ok" : "info"}>
+                  {step.delivery_status ? DELIVERY[step.delivery_status] ?? step.delivery_status : "وضعیت تحویل در دسترس نیست"}
+                </Badge>}
+              {step.draft_title && <span dir="auto">{step.draft_title}</span>}
+              {step.workflow_tags?.map((tag) => <small key={tag} dir="auto">#{tag}</small>)}
+            </div>
+          )}
+          {step.error === "run_failed" && <small className="ce-sub">به دلیل خطای مرحلهٔ قبلی اجرا نشد.</small>}
           {step.error && step.error !== "run_failed" && <p className="ce-note-err">{step.error}</p>}
           {(step.input !== null || step.output !== null) && (
             <details>

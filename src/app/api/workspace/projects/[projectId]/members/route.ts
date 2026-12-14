@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { config } from "@/lib/config";
-import { verifyTelegramInitData } from "@/lib/telegram-webapp-auth";
+import { requestUserId } from "@/lib/browser-session";
 import { canManageProjectMembers, resolveProjectAccess } from "@/lib/workspaces";
 
 export const runtime = "nodejs";
@@ -13,7 +13,7 @@ function fail(error: string, status = 400) {
 }
 
 export async function GET(request: Request, context: { params: Promise<{ projectId: string }> }) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const { projectId } = await context.params;
   if (!(await resolveProjectAccess(userId, projectId))) return fail("به این پروژه دسترسی نداری.", 403);
@@ -48,7 +48,7 @@ export async function GET(request: Request, context: { params: Promise<{ project
 }
 
 export async function POST(request: Request, context: { params: Promise<{ projectId: string }> }) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const { projectId } = await context.params;
   if (!(await canManageProjectMembers(userId, projectId))) return fail("برای مدیریت اعضای پروژه دسترسی مدیر لازم است.", 403);
@@ -92,7 +92,7 @@ export async function POST(request: Request, context: { params: Promise<{ projec
 }
 
 export async function DELETE(request: Request, context: { params: Promise<{ projectId: string }> }) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return fail("Unauthorized", 401);
   const { projectId } = await context.params;
   if (!(await canManageProjectMembers(userId, projectId))) return fail("برای مدیریت اعضای پروژه دسترسی مدیر لازم است.", 403);

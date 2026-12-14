@@ -1,3 +1,5 @@
+import { ensureChannelSchema } from "./telegram-source";
+import { normalizeChannelGroup, type InboxPart } from "./telegram-item";
 import { createHash } from "node:crypto";
 import { request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
 import Parser from "rss-parser";
@@ -9,8 +11,8 @@ import { escapeHtml, telegramRequest } from "@/lib/telegram";
 import { resolveSafeFeedUrl, type PublicFeedAddress } from "@/lib/feed-security";
 import type { FeedArticle } from "@/lib/types";
 import { dispatchDeliveries } from "@/lib/publisher";
-import { findPublishedWorkflow, purgeWorkflowHistory } from "@/lib/workflow/store";
-import { startLiveRunForArticle, tickWorkflows } from "@/lib/workflow/executor";
+import { purgeWorkflowHistory } from "@/lib/workflow/store";
+import { startLiveRunsForArticle, tickWorkflows } from "@/lib/workflow/executor";
 import { ensureWorkflowSchema } from "@/lib/workflow/schema";
 import { sendReviewMirrors } from "@/lib/review-mirrors";
 import { sweep as sweepMediaJobs } from "@/lib/tg-downloader";
@@ -39,6 +41,7 @@ type QueueArticle = {
   attempt_count: number;
   origin_source_name: string | null;
   origin_source_id: string | null;
+  destination_name: string | null;
 };
 
 type IngestResult = {
@@ -263,7 +266,12 @@ function filterReason(source: NewsSource, article: FeedArticle): string | null {
   return null;
 }
 
-async function insertFeedArticles(projectId: string, source: NewsSource, articles: FeedArticle[]): Promise<number> {
+type IncomingArticle = FeedArticle & {
+  media?: Record<string, unknown>[];
+  tags?: string[];
+};
+
+async function insertFeedArticles(projectId: string, source: NewsSource, articles: IncomingArticle[], updates: string[] = []): Promise<number> {
   if (!articles.length) return 0;
 
   const dedupDaysRows = await db()`
@@ -312,6 +320,8 @@ async function insertFeedArticles(projectId: string, source: NewsSource, article
       excerpt,
       image_url: article.imageUrl,
       published_at: article.publishedAt?.toISOString() ?? null,
+      media: article.media ?? null,
+      tags: article.tags ?? null,
       filter_reason: filterReason(source, article)
     };
   });
@@ -319,7 +329,18 @@ async function insertFeedArticles(projectId: string, source: NewsSource, article
   if (!payload.length) return 0;
 
   const inserted = await db()`
-    WITH feed_items AS (
+    WITH locked AS MATERIALIZED (
+      SELECT t.update_id FROM telegram_source_posts t
+      WHERE t.project_id = ${projectId} AND t.source_id = ${source.id} AND t.processed_at IS NULL
+        AND t.update_id IN (SELECT value::bigint FROM jsonb_array_elements_text(${JSON.stringify(updates)}::jsonb))
+      FOR UPDATE
+    ), accepted AS (
+      UPDATE telegram_source_posts t SET processed_at = NOW(), content = '', media = NULL
+      WHERE t.project_id = ${projectId} AND t.source_id = ${source.id}
+        AND t.update_id IN (SELECT update_id FROM locked)
+        AND (SELECT COUNT(*) FROM locked) = ${updates.length}
+      RETURNING update_id
+    ), feed_items AS (
       SELECT *
       FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS item(
         id text,
@@ -335,8 +356,11 @@ async function insertFeedArticles(projectId: string, source: NewsSource, article
         excerpt text,
         image_url text,
         published_at timestamptz,
+        media jsonb,
+        tags jsonb,
         filter_reason text
       )
+      WHERE (SELECT COUNT(*) FROM accepted) = ${updates.length}
     ), all_fingerprints AS (
       SELECT project_id, source_id, fingerprint_guid AS fingerprint FROM feed_items
       UNION
@@ -389,12 +413,12 @@ async function insertFeedArticles(projectId: string, source: NewsSource, article
       INSERT INTO articles (
         id, project_id, source_key, origin_source_id, origin_source_name,
         guid, link, source_title, source_excerpt, image_url,
-        published_at, status, error_message
+        published_at, status, error_message, workflow_media, workflow_tags
       )
       SELECT
         item.id,
         item.project_id,
-        ${LEGACY_QUEUE_KEY},
+        ${source.kind === "telegram" ? "telegram" : LEGACY_QUEUE_KEY},
         item.source_id,
         item.source_name,
         item.guid,
@@ -404,7 +428,7 @@ async function insertFeedArticles(projectId: string, source: NewsSource, article
         item.image_url,
         item.published_at,
         CASE WHEN item.filter_reason IS NULL THEN 'discovered' ELSE 'filtered' END,
-        item.filter_reason
+        item.filter_reason, item.media, item.tags
       FROM new_items AS item
       ON CONFLICT (id) DO NOTHING
       RETURNING id
@@ -413,6 +437,52 @@ async function insertFeedArticles(projectId: string, source: NewsSource, article
   `;
 
   return inserted.length;
+}
+
+// The scheduler holds its normal project lock. Coalesce album updates, then
+// acknowledge the exact revisions in the same SQL statement as article creation.
+export async function flushChannelSource(projectId: string): Promise<IngestResult | null> {
+  const sql = db();
+  const rows = await sql`
+    WITH ready AS (
+      SELECT t.source_id, t.group_key, MIN(t.published_at) AS first_at
+      FROM telegram_source_posts t
+      JOIN news_sources s ON s.id = t.source_id AND s.project_id = t.project_id AND s.kind = 'telegram'
+      JOIN workspace_projects p ON p.id = t.project_id AND p.status = 'active'
+      WHERE t.project_id = ${projectId} AND t.processed_at IS NULL AND s.enabled AND s.archived_at IS NULL
+      GROUP BY t.source_id, t.group_key HAVING MAX(t.ready_at) <= NOW()
+    ), batch AS (
+      SELECT * FROM ready WHERE source_id = (SELECT source_id FROM ready ORDER BY first_at LIMIT 1)
+      ORDER BY first_at LIMIT 10
+    )
+    SELECT s.id, s.project_id, s.name, s.kind, s.feed_url, s.enabled, s.poll_interval_minutes,
+           s.include_keywords, s.exclude_keywords, s.retention_days, b.group_key,
+           jsonb_agg(jsonb_build_object('update_id', t.update_id::text, 'message_id', t.message_id::text,
+             'media', t.media, 'link', t.link, 'content', t.content, 'published_at', t.published_at)
+             ORDER BY t.message_id) AS parts
+    FROM batch b JOIN news_sources s ON s.id = b.source_id AND s.project_id = ${projectId}
+    JOIN telegram_source_posts t ON t.project_id = s.project_id AND t.source_id = s.id
+      AND t.group_key = b.group_key AND t.processed_at IS NULL
+    GROUP BY s.id, b.group_key
+  ` as unknown as (NewsSource & { group_key: string; parts: (InboxPart & { update_id: string })[] })[];
+  const source = rows[0];
+  if (!source) return null;
+  const items = rows.map((row) => {
+    const item = normalizeChannelGroup(row.group_key, row.parts);
+    return { ...item, id: createHash("sha256").update(`${projectId}:${row.id}:${item.guid}`).digest("hex").slice(0, 32) };
+  });
+  const updates = rows.flatMap((row) => row.parts.map((part) => part.update_id));
+  const inserted = await insertFeedArticles(projectId, source, items, updates);
+  await sql`
+    WITH refreshed AS (
+      UPDATE news_sources SET last_status = 'success', last_error = NULL, last_fetched_at = NOW(),
+        last_item_count = ${items.length}, last_inserted_count = ${inserted}, updated_at = NOW()
+      WHERE id = ${source.id} AND project_id = ${projectId}
+    )
+    INSERT INTO automation_runs (project_id, source_key, source_id, status, scanned_count, inserted_count, finished_at)
+    VALUES (${projectId}, 'telegram', ${source.id}, 'completed', ${items.length}, ${inserted}, NOW())
+  `;
+  return { sourceId: source.id, sourceName: source.name, status: "completed", scanned: items.length, inserted };
 }
 
 async function acquireLock(name: string, seconds: number): Promise<boolean> {
@@ -507,7 +577,10 @@ export async function runNewsMaintenance(projectId = "content-engine"): Promise<
   deletedAiUsageEvents: number;
   deletedActivityEvents: number;
 }> {
+  await ensureChannelSchema();
   const sql = db();
+  await sql`DELETE FROM telegram_source_posts WHERE project_id = ${projectId} AND published_at < NOW() - INTERVAL '2 days'
+    AND (processed_at IS NOT NULL OR published_at < NOW() - INTERVAL '7 days')`;
   const settings = await sql`
     SELECT setting_key, value
     FROM project_settings
@@ -543,7 +616,8 @@ export async function runNewsMaintenance(projectId = "content-engine"): Promise<
         SELECT expired.id
         FROM articles AS expired
         WHERE expired.project_id = ${projectId}
-          AND expired.status IN ('published', 'rejected', 'filtered', 'unassigned')
+          AND expired.status IN ('published', 'rejected', 'filtered', 'unassigned', 'routed')
+          AND NOT EXISTS (SELECT 1 FROM articles child WHERE child.project_id = expired.project_id AND child.workflow_parent_id = expired.id)
           AND expired.updated_at < NOW() - make_interval(days => COALESCE(
             (SELECT source.retention_days FROM news_sources AS source
              WHERE source.id = expired.origin_source_id AND source.project_id = expired.project_id),
@@ -630,17 +704,18 @@ export async function runNewsTick(): Promise<{
   }
 
   try {
-    await ensureWorkflowSchema();
+    await ensureChannelSchema();
 
     // A single global lock plus last_tick_at provides a deterministic round-robin
     // across active projects while every operation remains bounded to one project.
     const projectRows = await db()`
-      SELECT id, last_maintenance_at
+      SELECT id, last_maintenance_at, EXISTS (SELECT 1 FROM telegram_source_posts t
+        WHERE t.project_id = workspace_projects.id AND t.processed_at IS NULL AND t.ready_at <= NOW()) AS has_posts
       FROM workspace_projects
       WHERE status = 'active'
       ORDER BY last_tick_at ASC NULLS FIRST, created_at ASC
       LIMIT 1
-    ` as unknown as Array<{ id: string; last_maintenance_at: string | null }>;
+    ` as unknown as Array<{ id: string; last_maintenance_at: string | null; has_posts: boolean }>;
     const project = projectRows[0];
     if (!project) {
       return { status: "completed", sources: [], processed: false, processingFailed: false, queueHasMore: false, maintenance: null, reason: "No active projects." };
@@ -657,6 +732,8 @@ export async function runNewsTick(): Promise<{
       WHERE project_id = ${projectId} AND status = 'superseded'
     `;
 
+    const tickStarted = Date.now();
+    let maintenance: Awaited<ReturnType<typeof runNewsMaintenance>> | null = null;
     const maintenanceDue = !project.last_maintenance_at ||
       new Date(project.last_maintenance_at).getTime() <= Date.now() - 10 * 60_000;
     if (maintenanceDue) {
@@ -664,44 +741,47 @@ export async function runNewsTick(): Promise<{
       const maintenanceLocked = await acquireLock(maintenanceLock, 600);
       if (maintenanceLocked) {
         try {
-          const maintenance = await runNewsMaintenance(projectId);
+          maintenance = await runNewsMaintenance(projectId);
           await db()`UPDATE workspace_projects SET last_maintenance_at = NOW() WHERE id = ${projectId}`;
-          return {
-            status: "completed", projectId, sources: [], processed: false, processingFailed: false,
-            queueHasMore: await hasDueQueueItem(projectId), maintenance
-          };
+          // Infrequent cron schedules may run maintenance on every tick.
+          if (Date.now() - tickStarted > 5_000) {
+            return { status: "completed", projectId, sources: [], processed: false, processingFailed: false,
+              queueHasMore: true, maintenance };
+          }
         } finally {
           await releaseLock(maintenanceLock);
         }
       }
     }
 
+    const received = project.has_posts ? await flushChannelSource(projectId) : null;
+    const sources = received ? [received] : [];
     await sweepMediaJobs(projectId).catch((error) => {
       console.error("Media job sweep failed:", error instanceof Error ? error.message : error);
     });
     const dispatched = await dispatchDeliveries({ max: 1, projectId });
     if (dispatched.sent + dispatched.failed > 0) {
       return {
-        status: "completed", projectId, sources: [], processed: dispatched.sent > 0,
+        status: "completed", projectId, sources, processed: dispatched.sent > 0,
         processingFailed: dispatched.failed > 0,
-        queueHasMore: dispatched.more || await hasDueQueueItem(projectId), maintenance: null
+        queueHasMore: dispatched.more || await hasDueQueueItem(projectId), maintenance
       };
     }
 
-    const workflowTick = await tickWorkflows(projectId, 15_000);
+    const workflowTick = await tickWorkflows(projectId, Math.max(0, 15_000 - (Date.now() - tickStarted)));
     if (workflowTick.executed > 0) {
       return {
-        status: "completed", projectId, sources: [], processed: true,
+        status: "completed", projectId, sources, processed: true,
         processingFailed: workflowTick.failed,
-        queueHasMore: workflowTick.more || await hasDueQueueItem(projectId), maintenance: null
+        queueHasMore: workflowTick.more || await hasDueQueueItem(projectId), maintenance
       };
     }
 
     if (await hasDueQueueItem(projectId)) {
       const processed = await processNextNewsArticle(projectId);
       return {
-        status: "completed", projectId, sources: [], processed: processed.processed,
-        processingFailed: processed.failed, queueHasMore: processed.hasMore, maintenance: null
+        status: "completed", projectId, sources, processed: processed.processed,
+        processingFailed: processed.failed, queueHasMore: processed.hasMore, maintenance
       };
     }
 
@@ -710,7 +790,7 @@ export async function runNewsTick(): Promise<{
              src.include_keywords, src.exclude_keywords, src.retention_days
       FROM news_sources AS src
       WHERE src.project_id = ${projectId} AND src.enabled = TRUE
-        AND src.archived_at IS NULL AND src.next_fetch_at <= NOW()
+        AND src.kind <> 'telegram' AND src.archived_at IS NULL AND src.next_fetch_at <= NOW()
         AND EXISTS (
           SELECT 1
           FROM graph_connections AS c
@@ -727,12 +807,12 @@ export async function runNewsTick(): Promise<{
     if (dueSources[0]) {
       const sourceResult = await ingestSource(dueSources[0]);
       return {
-        status: "completed", projectId, sources: [sourceResult], processed: false,
-        processingFailed: false, queueHasMore: await hasDueQueueItem(projectId), maintenance: null
+        status: "completed", projectId, sources: [...sources, sourceResult], processed: false,
+        processingFailed: false, queueHasMore: await hasDueQueueItem(projectId), maintenance
       };
     }
 
-    return { status: "completed", projectId, sources: [], processed: false, processingFailed: false, queueHasMore: false, maintenance: null };
+    return { status: "completed", projectId, sources, processed: false, processingFailed: false, queueHasMore: false, maintenance };
   } finally {
     await releaseLock("news-scheduler-tick");
   }
@@ -787,7 +867,10 @@ async function hasDueQueueItem(projectId = "content-engine"): Promise<boolean> {
       SELECT 1 FROM articles
       WHERE project_id = ${projectId}
         AND (
-          status = 'discovered' OR
+          status = 'discovered' OR (status = 'review_sending' AND attempt_count = 0 AND workflow_parent_id IS NOT NULL) OR
+          (status = 'processing' AND updated_at < NOW() - INTERVAL '15 minutes'
+            AND NOT EXISTS (SELECT 1 FROM graph_runs r WHERE r.article_id = articles.id AND r.project_id = articles.project_id
+              AND r.status IN ('queued', 'running', 'waiting', 'paused'))) OR
           (status IN ('processing_failed', 'review_sending') AND
            updated_at <= NOW() - make_interval(mins => LEAST(240,
              (5 * POWER(2, LEAST(GREATEST(attempt_count - 1, 0), 6)))::int)))
@@ -816,7 +899,7 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
         AND updated_at < NOW() - INTERVAL '15 minutes'
         AND NOT EXISTS (
           SELECT 1 FROM graph_runs r
-          WHERE r.article_id = articles.id AND r.status IN ('queued', 'running', 'waiting', 'paused')
+          WHERE r.article_id = articles.id AND r.project_id = articles.project_id AND r.status IN ('queued', 'running', 'waiting', 'paused')
         )
     `;
 
@@ -825,7 +908,7 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
         SELECT id FROM articles
         WHERE project_id = ${projectId}
           AND (
-            status = 'discovered' OR
+            status = 'discovered' OR (status = 'review_sending' AND attempt_count = 0 AND workflow_parent_id IS NOT NULL) OR
             (status IN ('processing_failed', 'review_sending') AND
              updated_at <= NOW() - make_interval(mins => LEAST(240,
                (5 * POWER(2, LEAST(GREATEST(attempt_count - 1, 0), 6)))::int)))
@@ -841,7 +924,8 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
       WHERE article.id = candidate.id AND article.project_id = ${projectId}
       RETURNING article.id, article.link, article.source_title, article.source_excerpt,
                 article.draft_title, article.draft_body, article.ai_mode,
-                article.attempt_count, article.origin_source_name, article.origin_source_id
+                article.attempt_count, article.origin_source_name, article.origin_source_id,
+                (SELECT d.name FROM destinations d WHERE d.id = article.workflow_destination_id AND d.project_id = article.project_id) AS destination_name
     ` as unknown as QueueArticle[];
 
     article = rows[0];
@@ -850,8 +934,7 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
     const hasDraft = Boolean(article.draft_title?.trim() && article.draft_body?.trim());
 
     if (!hasDraft) {
-      const workflow = article.origin_source_id ? await findPublishedWorkflow(projectId, article.origin_source_id) : null;
-      if (!workflow) {
+      if (!(await startLiveRunsForArticle(projectId, article.id))) {
         await sql`
           UPDATE articles
           SET status = 'unassigned', attempt_count = 0,
@@ -861,7 +944,6 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
         `;
         return { processed: false, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
       }
-      await startLiveRunForArticle(projectId, article.id, workflow);
       return { processed: true, hasMore: await hasDueQueueItem(projectId), failed: false, title: article.source_title };
     }
 
@@ -871,7 +953,8 @@ export async function processNextNewsArticle(projectId = "content-engine"): Prom
     `;
 
     stage = "telegram";
-    const preview = await sendSourceReviewMessage(projectId, article.id, article.origin_source_name || "منبع خبری", {
+    const label = [article.origin_source_name || "منبع خبری", article.destination_name && `مقصد ${article.destination_name}`].filter(Boolean).join(" · ");
+    const preview = await sendSourceReviewMessage(projectId, article.id, label, {
       title: article.draft_title as string,
       body: article.draft_body as string,
       link: article.link,

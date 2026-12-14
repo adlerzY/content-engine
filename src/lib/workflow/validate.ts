@@ -40,6 +40,12 @@ export function validateGraph(graph: FlatGraph, refs: ValidationRefs | null): Is
 
   const sources = nodes.filter((node) => node.kind === "source");
   const destinations = nodes.filter((node) => node.kind === "destination");
+  const targets = new Set<string>();
+  for (const node of destinations) {
+    if (!node.refId) continue;
+    if (targets.has(node.refId)) push("error", "repeated_target", "برای هر مقصد یک مرحلهٔ نهایی قرار بده و مسیرهای ورودی آن را پیش از ارسال ترکیب کن.", node.id);
+    targets.add(node.refId);
+  }
   if (sources.length === 0) push("error", "no_source", "هیچ منبعی در Workflow وجود ندارد.");
   if (destinations.length === 0) push("error", "no_destination", "هیچ مقصدی در Workflow وجود ندارد.");
 
@@ -120,8 +126,10 @@ export function validateGraph(graph: FlatGraph, refs: ValidationRefs | null): Is
         if (!row) push("error", "destination_ref", `«${node.name}» به مقصد معتبر وصل نیست.`, node.id);
         else if (!row.enabled) push("warn", "destination_disabled", `مقصد «${node.name}» غیرفعال است.`, node.id);
       }
-      if (node.kind === "ai_agent") {
-        const profileId = node.refId || (typeof node.config.profileId === "string" ? node.config.profileId : "");
+      if (node.kind === "ai_agent" || node.kind === "jev") {
+        const profileId = node.kind === "jev"
+          ? (typeof node.config.agentProfileId === "string" ? node.config.agentProfileId : "")
+          : node.refId || (typeof node.config.profileId === "string" ? node.config.profileId : "");
         const row = profileId ? refs.profiles.get(profileId) : undefined;
         if (profileId && !row) push("error", "profile_ref", `پروفایل AI «${node.name}» پیدا نشد.`, node.id);
         else if (row && !row.enabled) push("warn", "profile_disabled", `پروفایل AI «${node.name}» غیرفعال است.`, node.id);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { getAdmin, hasPermission, logActivity } from "@/lib/access";
-import { verifyTelegramInitData } from "@/lib/telegram-webapp-auth";
+import { requestUserId } from "@/lib/browser-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,7 +17,7 @@ function text(value: unknown, max: number): string {
 }
 
 async function authorize(request: Request) {
-  const userId = verifyTelegramInitData(request.headers.get("x-telegram-init-data") || "");
+  const userId = await requestUserId(request);
   if (!userId) return null;
   const admin = await getAdmin(userId);
   return admin && hasPermission(admin.role, "prompts.manage") ? admin : null;
